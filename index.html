@@ -1359,6 +1359,9 @@
     #songSearch { width: 100%; box-sizing: border-box; flex-shrink: 0; margin-bottom: 8px; padding: 10px 16px; border-radius: 22px; border: 1px solid var(--sec-border); background: var(--sec-surface-2); color: var(--sec-text); font-size: 14px; outline: none; position: sticky; top: 0; z-index: 2; }
     #songSearch:focus { border-color: #d4af37; }
     body.gold #playerView .song-list > .active { background: #1d1708 !important; }
+    .sys-note { align-self: center; font-size: 11px; opacity: .7; padding: 4px 12px; border: 1px solid #8884; border-radius: 12px; }
+    #chatroomView .avatar-row > .avatar-pill { flex: 0 1 auto; min-width: 0; }
+    #chatroomView .avatar-pill-name { max-width: none; min-width: 0; }
   </style>
 </head>
 <body>
@@ -2543,8 +2546,9 @@
       if (!firebase.auth().currentUser) throw new Error("not signed in");
       state.passcode = pass;
       await deriveSecrets(pass);
+      if (!(await claimSlot())) throw new Error("full");
     } catch (err) {
-      gateError.textContent = "Sign-in failed.";
+      gateError.textContent = err.message === "full" ? "This room already has two people." : "Sign-in failed.";
       gateError.style.display = "block";
       return;
     }
@@ -2715,6 +2719,7 @@
     if (roomChanged) leaveAudioMesh();
     state.nickname = newNick; state.bio = newBio; state.passcode = newPass; state.dp = { ...draftDp };
     await deriveSecrets(newPass);
+      if (!(await claimSlot())) { profError.textContent = "That room is full."; profError.style.display = "block"; return; }
     state.roomProfiles[state.clientId] = { name: state.nickname, bio: state.bio, dp: state.dp };
     cachedCryptoKey = null;
 
@@ -3896,7 +3901,7 @@
   function appendChatBubble(msgId, senderId, senderName, text, ts, replyTo, media) {
     if (document.getElementById(`msg_${msgId}`)) return;
     const isMe = senderId === state.clientId;
-    const t = new Date(ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const t = new Date(ts || Date.now()).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
     const prof = getUserProfile(senderId, senderName);
     const displayName = isMe ? state.nickname : prof.name;
 
@@ -4009,13 +4014,13 @@
   }
 
   document.getElementById("btnWipeChat").onclick = () => {
-    if (document.getElementById("undoBar")) return;
+    if (document.getElementById("undoBar") || !chatList.querySelector(".chat-row")) return;
     const base = `rooms/${state.roomId}/pages/${state.connectedPage}`;
     const rows = [...chatList.children];
     rows.forEach(r => r.style.display = "none");
     const bar = document.body.appendChild(Object.assign(document.createElement("div"), { id: "undoBar" }));
     bar.innerHTML = "<span>Chat wiped</span><button>UNDO</button>";
-    const timer = setTimeout(() => { bar.remove(); wipeNow(base, rows); }, 4000);
+    const timer = setTimeout(() => { bar.remove(); wipeNow(base, rows); }, 2000);
     bar.querySelector("button").onclick = () => { clearTimeout(timer); bar.remove(); rows.forEach(r => r.style.display = ""); };
   };
   const wipeNow = (base, rows) => {
@@ -4064,21 +4069,7 @@
 
     const pBase = `rooms/${state.roomId}/pages/${state.connectedPage}`;
 
-    activeChatRef = db.ref(`${pBase}/chat`).limitToLast(80);
-    activeChatRef.on("child_added", async snap => {
-      const rec = snap.val();
-      if (!rec) return;
-      if (rec.ts < Date.now() - 86400000) { snap.ref.remove(); return; }
-      const dec = await decryptObj(rec);
-      if (!dec) return;
-      appendChatBubble(snap.key, rec.senderId, dec.senderName, dec.text, rec.ts, dec.replyTo || null, dec.media);
-      if (rec.senderId !== state.clientId && !state.chatroomOpen) {
-        state.unreadCount++;
-        updateBookDot();
-      }
-    });
-
-    activeChatRef.on("child_removed", snap => document.getElementById(`msg_${snap.key}`)?.remove());
+    attachChat();
 
     activeReactionsRef = db.ref(`${pBase}/reactions`);
     activeReactionsRef.on("value", snap => {
@@ -4133,6 +4124,61 @@
     });
   }
 
+  function attachChat() {
+    if (activeChatRef) activeChatRef.off();
+    chatList.innerHTML = "";
+    const pBase = `rooms/${state.roomId}/pages/${state.connectedPage}`;
+    activeChatRef = db.ref(`${pBase}/chat`).limitToLast(80);
+    activeChatRef.on("child_added", async snap => {
+      const rec = snap.val();
+      if (!rec) return;
+      if (rec.ts < Date.now() - 86400000) { snap.ref.remove(); return; }
+      const dec = await decryptObj(rec);
+      if (!dec) return;
+      appendChatBubble(snap.key, rec.senderId, dec.senderName, dec.text, rec.ts, dec.replyTo || null, dec.media);
+      scrollChatBottom(true);
+      if (rec.senderId !== state.clientId && !state.chatroomOpen) {
+        state.unreadCount++;
+        updateBookDot();
+      }
+    });
+
+    activeChatRef.on("child_removed", snap => document.getElementById(`msg_${snap.key}`)?.remove());
+  }
+
+  // Only two Google accounts can ever hold a seat in a room
+  async function claimSlot() {
+    const uid = firebase.auth().currentUser.uid;
+    const refs = ["a", "b"].map(k => db.ref(`rooms/${state.roomId}/slots/${k}`));
+    const read = async () => (await Promise.all(refs.map(r => r.once("value")))).map(v => v.val());
+    let held = await read();
+    if (held.includes(uid)) return true;
+    for (let i = 0; i < 2; i++) {
+      if (held[i]) continue;
+      try { await refs[i].set(uid); } catch (e) {}
+      held = await read();
+      if (held.includes(uid)) return true;
+    }
+    return false;
+  }
+
+  let seenMembers = null;
+  function noteMembers() {
+    const now = new Map(Object.entries(state.roomMembers)
+      .filter(([id, m]) => id !== state.clientId && m && m.page === state.connectedPage)
+      .map(([id, m]) => [id, m.name || "Someone"]));
+    const note = text => {
+      const el = Object.assign(document.createElement("div"), { className: "sys-note", textContent: text });
+      chatList.appendChild(el);
+      scrollChatBottom(true);
+    };
+    if (seenMembers) {
+      now.forEach((name, id) => { if (!seenMembers.has(id)) note(`${name} joined`); });
+      seenMembers.forEach((name, id) => { if (!now.has(id)) note(`${name} left`); });
+    }
+    seenMembers = now;
+  }
+
   function initFirebaseRoom() {
     if (!isLiveFirebase || !state.authenticated) return;
     if (activePresenceRef) activePresenceRef.off();
@@ -4173,6 +4219,7 @@
     activePresenceRef = db.ref(`rooms/${state.roomId}/presence`);
     activePresenceRef.on("value", snap => {
       state.roomMembers = snap.val() || {};
+      noteMembers();
       renderChatroomHeader();
       updateBookDot();
       if (document.getElementById("tocSheet").classList.contains("open")) renderTOC();
@@ -4435,7 +4482,13 @@
   // Refresh icon at the top right of the chatroom
   const chatRefresh = Object.assign(document.createElement("button"), { type: "button", className: "sec-icon-btn", title: "Refresh" });
   chatRefresh.innerHTML = svg("M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7");
-  chatRefresh.onclick = () => { sessionStorage.setItem("med_reopen", "1"); leaveAudioMesh(); location.replace(location.pathname + "?u=" + Date.now()); };
+  chatRefresh.onclick = () => {
+    if (!state.authenticated) return;
+    firebase.database().goOnline();
+    syncPresence();
+    syncMyProfileToFirebase();
+    attachChat();
+  };
   document.getElementById("btnPower").parentElement.appendChild(chatRefresh);
 
   // Boot App
@@ -4449,6 +4502,7 @@
     if (!user || state.authenticated || !hasWebCrypto) return;
     if (!state.nickname || state.passcode.length < 16) return;
     await deriveSecrets(state.passcode);
+    if (!(await claimSlot())) return;
     state.authenticated = true;
     initFirebaseRoom();
     if (sessionStorage.getItem("med_reopen")) {
