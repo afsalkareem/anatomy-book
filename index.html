@@ -1261,7 +1261,8 @@
     .tiny-hint { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
     .chat-area > :first-child { margin-top: auto; }
     body.kb .voice-strip, body.kb .compact-music-bar { padding-top: 3px; padding-bottom: 3px; zoom: .85; }
-    .mbtn { background: none; border: none; font-size: 20px; color: inherit; touch-action: none; }
+    .mbtn { background: none; border: none; color: inherit; opacity: .65; padding: 6px; display: inline-flex; align-items: center; }
+    .wa-send-btn[title="Hold to record"] { touch-action: none; user-select: none; -webkit-touch-callout: none; transition: transform .15s; }
     .chat-media { display: block; max-width: 100%; border-radius: 8px; max-height: 260px; }
     audio.chat-media { width: 220px; }
     #fullImg { position: fixed; inset: 0; background: #000; z-index: 999; display: none; align-items: center; justify-content: center; }
@@ -4106,7 +4107,11 @@
     sendMedia("image", c.toDataURL("image/jpeg", 0.7), "📷 Photo");
   };
   const mkBtn = icon => Object.assign(document.createElement("button"), { type: "button", className: "mbtn", textContent: icon });
-  const attachBtn = mkBtn("📎"), micBtn = mkBtn("🎤");
+  const attachBtn = mkBtn(""), micBtn = mkBtn("");
+  const svg = d => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  attachBtn.innerHTML = svg("M21 11l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6L15.5 6");
+  micBtn.innerHTML = svg("M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3");
+  micBtn.className = "wa-send-btn"; micBtn.title = "Hold to record";
   attachBtn.onclick = () => pick.click();
   document.querySelector(".wa-input-pill").appendChild(attachBtn);
   btnSendMsg.after(micBtn);
@@ -4129,11 +4134,11 @@
       const chunks = [], r = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
       r.ondataavailable = ev => chunks.push(ev.data);
       r.onstop = async () => {
-        clearTimeout(r.limit); micBtn.textContent = "🎤";
+        clearTimeout(r.limit); micBtn.style.background = ""; micBtn.style.transform = "";
         stream.getTracks().forEach(t => t.stop());
         sendMedia("audio", await toDataUrl(new Blob(chunks, { type: r.mimeType.split(";")[0] })), "🎤 Voice");
       };
-      r.start(); recorder = r; micBtn.textContent = "🔴";
+      r.start(); recorder = r; micBtn.style.background = "#e53935"; micBtn.style.transform = "scale(1.25)";
       r.limit = setTimeout(stopRec, 45000);
     } catch (err) { toast("Mic not available"); }
   };
@@ -4146,9 +4151,6 @@
   /* ===== Back button ===== */
   const toastEl = document.body.appendChild(Object.assign(document.createElement("div"), { id: "toast" }));
   function toast(msg) { toastEl.textContent = msg; toastEl.style.display = "block"; setTimeout(() => toastEl.style.display = "none", 2000); }
-  let exiting = false;
-  const arm = () => { if (!exiting && !history.state?.guard) history.pushState({ guard: true }, ""); };
-  document.addEventListener("pointerdown", arm, true);
   const isOpen = id => document.getElementById(id)?.classList.contains("open");
   function closeTopLayer() {
     if (fullImg.style.display === "flex") { fullImg.style.display = "none"; return true; }
@@ -4164,12 +4166,28 @@
     top[1] ? top[1]() : document.getElementById(top[0]).classList.remove("open");
     return true;
   }
+  const LAYER_IDS = ["storySeenModal", "storyViewer", "storyCreateModal", "userCardModal", "profileModal", "gateModal",
+    "msgActionBackdrop", "quickVolPop", "quickEmojiTray", "playerView", "aaSheet", "tocSheet", "chatroomView"];
+  // Chrome only honours history entries added right after a real tap
+  function arm() {
+    const want = 1 + LAYER_IDS.filter(isOpen).length;
+    for (let g = history.state?.g || 0; g < want; g++) history.pushState({ g: g + 1 }, "");
+  }
+  document.addEventListener("click", () => { arm(); setTimeout(arm, 400); setTimeout(arm, 2000); }, true);
   window.addEventListener("popstate", () => {
-    if (closeTopLayer()) return arm();
-    exiting = true;
+    if (closeTopLayer()) return;
+    if (history.state?.g) return history.back();
     toast("Press back again to exit");
-    setTimeout(() => { exiting = false; arm(); }, 2000);
   });
+
+  const outBtn = Object.assign(document.createElement("button"), { type: "button", textContent: "Sign out" });
+  outBtn.style.cssText = "width:100%;margin-top:12px;padding:10px;border-radius:10px;border:1px solid #e53935;background:none;color:#e53935;font-weight:600";
+  outBtn.onclick = async () => {
+    await firebase.auth().signOut();
+    localStorage.removeItem("med_pass_v2");
+    location.reload();
+  };
+  document.getElementById("profileModal").firstElementChild.appendChild(outBtn);
 
   // Boot App
   applyMusicVolume(state.musicVolume);
