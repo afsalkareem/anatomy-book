@@ -12,6 +12,7 @@
   <!-- Firebase Compat SDK (Free Spark Plan) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 
   <style>
     :root {
@@ -1578,9 +1579,11 @@
           <input type="text" id="gateNickname" class="modal-input" maxlength="18" placeholder="Your nickname" autocomplete="off" />
         </div>
 
+        <button type="button" class="primary-btn" id="btnGoogle" style="margin-bottom:12px">Sign in with Google</button>
+
         <label class="field-label" for="gatePasscode">Secret Passcode</label>
         <div class="input-wrap">
-          <input type="password" id="gatePasscode" class="modal-input" maxlength="32" placeholder="Enter shared passcode" autocomplete="off" style="padding-right:52px" />
+          <input type="password" id="gatePasscode" class="modal-input" maxlength="64" placeholder="Enter shared passcode" autocomplete="off" style="padding-right:52px" />
           <button type="button" class="eye-btn" id="btnToggleGateEye">Show</button>
         </div>
 
@@ -1657,7 +1660,7 @@
 
         <label class="field-label" for="profPasscode">Secret Passcode</label>
         <div class="input-wrap">
-          <input type="password" id="profPasscode" class="modal-input" maxlength="32" placeholder="Minimum 4 characters" autocomplete="off" style="padding-right:52px" />
+          <input type="password" id="profPasscode" class="modal-input" maxlength="64" placeholder="Minimum 16 characters" autocomplete="off" style="padding-right:52px" />
           <button type="button" class="eye-btn" id="btnToggleProfEye">Show</button>
         </div>
 
@@ -1834,7 +1837,7 @@
   // Optional: If mobile data ever blocks P2P voice, add free Metered.ca TURN credentials here
   const OPTIONAL_TURN_SERVERS = [];
 
-  const MAX_PER_PAGE = 5;
+  const MAX_PER_PAGE = 2;
   const STORY_DURATION_MS = 35000;
   const STORY_TTL_MS = 24 * 60 * 60 * 1000;
   const isLiveFirebase = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY" && typeof firebase !== "undefined";
@@ -1851,18 +1854,6 @@
       localStorage.setItem("med_cid_v2", id);
     }
     return id;
-  }
-
-  function simpleHash(str) {
-    let h1 = 0xdeadbeef ^ str.length, h2 = 0x41c6ce57 ^ str.length;
-    for (let i = 0; i < str.length; i++) {
-      const ch = str.charCodeAt(i);
-      h1 = Math.imul(h1 ^ ch, 2654435761);
-      h2 = Math.imul(h2 ^ ch, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return "r_" + (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
   }
 
   /**********************************************************************
@@ -1938,22 +1929,22 @@
     manualPanicSilenced: false
   };
 
-  if (state.passcode && state.nickname) {
-    state.roomId = simpleHash("medbook::" + state.passcode.toLowerCase());
-    state.authenticated = true;
-  }
 
   function hasStickySession() {
     const anyoneSpeaking = Object.values(voiceParticipants).some(v => v && v.speaking);
     return state.inCall || state.isPlaying || (state.audioMeshJoined && anyoneSpeaking);
   }
 
+  function safeImg(src) {
+    return typeof src === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/]+=*$/.test(src);
+  }
+
   function renderDpHtml(dpObj, name, sizePx) {
     const dp = dpObj || { type: "color", color: "#334155" };
-    const bg = dp.color || "#334155";
+    const bg = /^#[0-9a-fA-F]{3,8}$/.test(dp.color) ? dp.color : "#334155";
     const fontSize = sizePx ? Math.round(sizePx * 0.42) : 12;
     const style = sizePx ? `width:${sizePx}px;height:${sizePx}px;font-size:${fontSize}px;` : "";
-    if (dp.type === "gallery" && dp.img) return `<div class="dp-circle" style="${style}background:${bg}"><img src="${dp.img}" alt="" /></div>`;
+    if (dp.type === "gallery" && safeImg(dp.img)) return `<div class="dp-circle" style="${style}background:${bg}"><img src="${dp.img}" alt="" /></div>`;
     if (dp.type === "avatar" && dp.avatar && DP_AVATARS[dp.avatar]) return `<div class="dp-circle" style="${style}background:${bg}">${DP_AVATARS[dp.avatar]}</div>`;
     return `<div class="dp-circle" style="${style}background:${bg}">${escapeHtml(initialOf(name))}</div>`;
   }
@@ -1978,19 +1969,24 @@
   function toB64(bytes) { let s = ""; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s); }
   function fromB64(b64) { const s = atob(b64); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
 
+  const KDF_SALT = "46233631b921969963f2638de7b91b7d";
+  async function deriveSecrets(pass) {
+    const enc = new TextEncoder();
+    const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveBits"]);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(KDF_SALT), iterations: 600000 }, base, 512));
+    cachedCryptoKey = await crypto.subtle.importKey("raw", bits.slice(0, 32), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    cachedPassForKey = pass;
+    state.roomId = "r_" + Array.from(bits.slice(32, 48), b => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function getCryptoKey() {
-    if (!hasWebCrypto || !state.passcode) return null;
-    if (cachedCryptoKey && cachedPassForKey === state.passcode) return cachedCryptoKey;
-    const raw = new TextEncoder().encode("anatomy-aes256-v2::" + state.passcode);
-    const hash = await crypto.subtle.digest("SHA-256", raw);
-    cachedCryptoKey = await crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
-    cachedPassForKey = state.passcode;
-    return cachedCryptoKey;
+    return cachedPassForKey === state.passcode ? cachedCryptoKey : null;
   }
 
   async function encryptObj(obj) {
     const key = await getCryptoKey();
-    if (!key) return { enc: false, data: obj };
+    if (!key) throw new Error("Encryption unavailable");
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const buf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
     return { enc: true, iv: toB64(iv), ct: toB64(new Uint8Array(buf)) };
@@ -1998,7 +1994,7 @@
 
   async function decryptObj(rec) {
     if (!rec) return null;
-    if (!rec.enc) return rec.data || rec;
+    if (rec.enc !== true) return null;
     const key = await getCryptoKey();
     if (!key) return null;
     try {
@@ -2390,7 +2386,7 @@
     const members = getMembersOnPage(targetPage);
     const alreadyIn = members.some(m => m.id === state.clientId);
     if (!alreadyIn && members.length >= MAX_PER_PAGE) {
-      return { allowed: false, reason: "Page capacity reached (5/5 max). Choose another page." };
+      return { allowed: false, reason: "Page capacity reached (2/2 max). Choose another page." };
     }
     return { allowed: true };
   }
@@ -2419,22 +2415,40 @@
     openChatroom();
   }
 
+  document.getElementById("btnGoogle").onclick = async () => {
+    const btn = document.getElementById("btnGoogle");
+    try {
+      await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
+      btn.textContent = "Signed in ✓";
+      gateError.style.display = "none";
+    } catch (err) {
+      gateError.textContent = "Sign-in failed: " + err.code;
+      gateError.style.display = "block";
+    }
+  };
+
   document.getElementById("gateForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const nick = gateNickname.value.trim();
     const pass = gatePasscode.value.trim();
-    if (!nick || pass.length < 4) {
-      gateError.textContent = "Invalid Institutional Access Code.";
+    if (!nick || pass.length < 16) {
+      gateError.textContent = "Passcode must be at least 16 characters.";
       gateError.style.display = "block";
       return;
     }
     const roomChanged = pass !== state.passcode;
     if (roomChanged) leaveAudioMesh();
     state.nickname = nick;
-    state.passcode = pass;
-    state.roomId = simpleHash("medbook::" + pass.toLowerCase());
+    try {
+      if (!firebase.auth().currentUser) throw new Error("not signed in");
+      state.passcode = pass;
+      await deriveSecrets(pass);
+    } catch (err) {
+      gateError.textContent = "Sign-in failed.";
+      gateError.style.display = "block";
+      return;
+    }
     state.authenticated = true;
-    cachedCryptoKey = null;
 
     localStorage.setItem("med_nick_v2", nick);
     localStorage.setItem("med_pass_v2", pass);
@@ -2595,12 +2609,12 @@
     e.preventDefault();
     const newNick = profNickname.value.trim(), newBio = profBio.value.trim(), newPass = profPasscode.value.trim();
     if (!newNick) { profError.textContent = "Please enter a nickname."; profError.style.display = "block"; return; }
-    if (newPass.length < 4) { profError.textContent = "Passcode must be at least 4 characters."; profError.style.display = "block"; return; }
+    if (newPass.length < 16) { profError.textContent = "Passcode must be at least 16 characters."; profError.style.display = "block"; return; }
 
     const roomChanged = newPass !== state.passcode;
     if (roomChanged) leaveAudioMesh();
     state.nickname = newNick; state.bio = newBio; state.passcode = newPass; state.dp = { ...draftDp };
-    state.roomId = simpleHash("medbook::" + newPass.toLowerCase());
+    await deriveSecrets(newPass);
     state.roomProfiles[state.clientId] = { name: state.nickname, bio: state.bio, dp: state.dp };
     cachedCryptoKey = null;
 
@@ -2827,7 +2841,7 @@
 
     const slot = document.getElementById("svContentSlot");
     const capEl = document.getElementById("svCaption");
-    if (st.type === "photo" && st.img) {
+    if (st.type === "photo" && safeImg(st.img)) {
       svStage.style.background = "#05070a";
       slot.innerHTML = `<img class="sv-photo-img" src="${st.img}" alt="" />`;
       if (st.caption) { capEl.textContent = st.caption; capEl.style.display = "block"; }
@@ -4047,7 +4061,13 @@
   renderMyProfileBtnDp();
   renderPage(state.readingPage);
   loadSavedSongs();
-  if (state.authenticated) initFirebaseRoom();
+  if (isLiveFirebase) firebase.auth().onAuthStateChanged(async user => {
+    if (!user || state.authenticated || !hasWebCrypto) return;
+    if (!state.nickname || state.passcode.length < 16) return;
+    await deriveSecrets(state.passcode);
+    state.authenticated = true;
+    initFirebaseRoom();
+  });
 </script>
 </body>
 </html>
