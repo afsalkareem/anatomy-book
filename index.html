@@ -1325,6 +1325,32 @@
     @keyframes bob { to { transform: translateY(-10px); } }
     @keyframes slideIn { from { transform: translateX(30px); opacity: 0; } }
     @media (prefers-reduced-motion: reduce) { .chat-row .chat-bubble, .wa-send-btn, #micBig, #lockHint, #recBar { animation: none; } }
+    /* no green outline */
+    #btnVoiceToggle.active, #btnVoiceToggle:focus { border-color: transparent !important; outline: none; box-shadow: none !important; }
+    .avatar-pill.in-voice { border-color: transparent !important; box-shadow: none !important; }
+    /* wipe */
+    #btnWipeChat { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; border: 1px solid #8884; border-radius: 20px; background: transparent; text-decoration: none; opacity: .75; }
+    #undoBar { position: fixed; left: 16px; right: 16px; bottom: 80px; z-index: 999; display: flex; justify-content: space-between; padding: 14px 18px; border-radius: 14px; background: #222; color: #fff; font-size: 14px; }
+    #undoBar button { background: none; border: none; color: #d4af37; font-weight: 700; }
+    /* voice message */
+    .vmsg { display: flex; align-items: center; gap: 10px; width: 210px; padding: 2px 0; }
+    .vmsg button { width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; border: none; background: #d4af37; color: #000; font-size: 14px; }
+    .vmsg .bar { flex: 1; height: 4px; border-radius: 4px; background: #8886; overflow: hidden; }
+    .vmsg .bar i { display: block; height: 100%; width: 0; background: #d4af37; }
+    .vmsg span { font-size: 11px; opacity: .8; }
+    /* player: gold, list on top, controls below */
+    body { overscroll-behavior-y: contain; }
+    body.gold #playerView { --sec-bg: #000; --sec-surface: #0d0c0a; --sec-surface-2: #15120b; --sec-border: #3a3119; --sec-text: #f3ead3; --sec-muted: #9c8f6c; --sec-accent: #d4af37; background: radial-gradient(circle at 50% 100%, #1c1606, #000 60%); }
+    #playerView .playlist-card { order: -1; margin: 0 0 18px; border-radius: 18px; flex-shrink: 0; }
+    #playerView .hero-disc { width: 96px; height: 96px; min-height: 96px; margin: auto auto 10px; flex-shrink: 0; }
+    body.gold #playerView .hero-disc { border: 1px solid #d4af37; box-shadow: 0 0 30px rgba(212,175,55,.25); background: #0d0c0a; }
+    body.gold #playerView .t-play { background: #d4af37; color: #000; box-shadow: 0 6px 24px rgba(212,175,55,.35); }
+    body.gold #playerView input[type=range] { accent-color: #d4af37; }
+    body.gold #playerView svg, body.gold #playerView .player-header-title { color: #d4af37; }
+    body.gold #playerView .t-play svg { color: #000; }
+    #ptr { position: fixed; top: -46px; left: 50%; margin-left: -19px; width: 38px; height: 38px; border-radius: 50%; background: #fff; color: #333; box-shadow: 0 2px 10px #0004; display: flex; align-items: center; justify-content: center; font-size: 20px; z-index: 999; }
+    #ptr.spin { animation: spin .6s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
@@ -3981,12 +4007,21 @@
   }
 
   document.getElementById("btnWipeChat").onclick = () => {
-    if (!confirm("Delete all messages for both of you?")) return;
-    chatList.innerHTML = "";
+    if (document.getElementById("undoBar")) return;
+    const base = `rooms/${state.roomId}/pages/${state.connectedPage}`;
+    const rows = [...chatList.children];
+    rows.forEach(r => r.style.display = "none");
+    const bar = document.body.appendChild(Object.assign(document.createElement("div"), { id: "undoBar" }));
+    bar.innerHTML = "<span>Chat wiped</span><button>UNDO</button>";
+    const timer = setTimeout(() => { bar.remove(); wipeNow(base, rows); }, 4000);
+    bar.querySelector("button").onclick = () => { clearTimeout(timer); bar.remove(); rows.forEach(r => r.style.display = ""); };
+  };
+  const wipeNow = (base, rows) => {
+    rows.forEach(r => r.remove());
     state.messagesMap = {};
     if (isLiveFirebase && state.authenticated) {
-      db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/chat`).remove();
-      db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/reactions`).remove();
+      db.ref(`${base}/chat`).remove();
+      db.ref(`${base}/reactions`).remove();
     }
   };
 
@@ -4153,6 +4188,7 @@
   fullImg.onclick = () => fullImg.style.display = "none";
   function makeMedia(m) {
     if (!m || !MEDIA_RE[m.type] || !MEDIA_RE[m.type].test(m.data)) return null;
+    if (m.type === "audio") return voicePlayer(m.data);
     const el = document.createElement(m.type === "image" ? "img" : "audio");
     el.className = "chat-media"; el.src = m.data;
     if (m.type === "audio") el.controls = true;
@@ -4163,6 +4199,26 @@
       fullImg.style.display = "flex";
     });
     return el;
+  }
+  function voicePlayer(src) {
+    const box = Object.assign(document.createElement("div"), { className: "vmsg" });
+    box.innerHTML = '<button type="button">▶</button><div class="bar"><i></i></div><span>0:00</span>';
+    const [btn, bar, label] = box.children, audio = new Audio(src);
+    const fmt = t => `0:${String(Math.round(t)).padStart(2, "0")}`;
+    let total = 0;
+    // recorded files often report no duration, so decode to find it
+    fetch(src).then(r => r.arrayBuffer()).then(b => new OfflineAudioContext(1, 1, 44100).decodeAudioData(b))
+      .then(d => { total = d.duration; label.textContent = fmt(total); }).catch(() => {});
+    btn.onclick = () => audio.paused ? audio.play() : audio.pause();
+    audio.onplay = () => btn.textContent = "❚❚";
+    audio.onpause = () => btn.textContent = "▶";
+    audio.ontimeupdate = () => {
+      if (total) bar.firstChild.style.width = Math.min(100, audio.currentTime / total * 100) + "%";
+      label.textContent = fmt(audio.currentTime);
+    };
+    audio.onended = () => { bar.firstChild.style.width = "0"; label.textContent = fmt(total); };
+    box.addEventListener("click", e => e.stopPropagation());
+    return box;
   }
   const toDataUrl = blob => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
   function sendMedia(type, data, label) {
@@ -4340,6 +4396,28 @@
   themeBtn.onclick = () => setGold(!document.body.classList.contains("gold"));
   document.getElementById("profileModal").firstElementChild.appendChild(themeBtn);
   setGold(localStorage.getItem("med_gold") !== "0");
+
+  // Pull down on the textbook page to refresh
+  const ptr = document.body.appendChild(Object.assign(document.createElement("div"), { id: "ptr", textContent: "↻" }));
+  let pullY = null, pull = 0;
+  document.addEventListener("touchstart", e => {
+    pullY = null; pull = 0;
+    if (document.getElementById("chatroomView").classList.contains("open") || LAYER_IDS.some(isOpen) || scrollY > 0) return;
+    for (let el = e.target; el && el !== document.body; el = el.parentElement) if (el.scrollTop > 0) return;
+    pullY = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    if (pullY === null) return;
+    pull = Math.max(0, Math.min(130, (e.touches[0].clientY - pullY) / 2));
+    ptr.style.transform = `translateY(${pull}px) rotate(${pull * 3}deg)`;
+  }, { passive: true });
+  document.addEventListener("touchend", () => {
+    if (pullY === null) return;
+    pullY = null;
+    if (pull < 80) return ptr.style.transform = "";
+    ptr.style.transform = ""; ptr.style.top = "30px"; ptr.classList.add("spin");
+    location.replace(location.pathname + "?u=" + Date.now());
+  });
 
   // Boot App
   applyMusicVolume(state.musicVolume);
