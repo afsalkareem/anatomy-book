@@ -1666,7 +1666,7 @@
 
       <div class="modal-error" id="profError"></div>
       <div class="modal-foot">
-        Book Icon: <b>Tap</b> to read textbook (call & music stay on even when flipping pages) · <b>Hold</b> to silence all.
+        Book Icon: <b>Tap</b> to read textbook (call & music stay on) · <b>Hold</b> to silence all.
       </div>
     </div>
   </div>
@@ -1930,6 +1930,7 @@
     isPlaying: false,
     musicVolume: 25,
     voiceVolume: 85,
+    audioMeshJoined: false,
     inCall: false,
     micMuted: false,
     chatroomOpen: false,
@@ -1942,7 +1943,10 @@
     state.authenticated = true;
   }
 
-  function hasStickySession() { return state.inCall || state.isPlaying; }
+  function hasStickySession() {
+    const anyoneSpeaking = Object.values(voiceParticipants).some(v => v && v.speaking);
+    return state.inCall || state.isPlaying || (state.audioMeshJoined && anyoneSpeaking);
+  }
 
   function renderDpHtml(dpObj, name, sizePx) {
     const dp = dpObj || { type: "color", color: "#334155" };
@@ -2247,6 +2251,7 @@
   }
 
   function switchConnectedPage(newPageNum) {
+    leaveAudioMesh();
     state.connectedPage = newPageNum;
     state.joinedPageTs = Date.now();
     state.unreadCount = 0;
@@ -2424,6 +2429,7 @@
       return;
     }
     const roomChanged = pass !== state.passcode;
+    if (roomChanged) leaveAudioMesh();
     state.nickname = nick;
     state.passcode = pass;
     state.roomId = simpleHash("medbook::" + pass.toLowerCase());
@@ -2433,7 +2439,6 @@
     localStorage.setItem("med_nick_v2", nick);
     localStorage.setItem("med_pass_v2", pass);
 
-    if (roomChanged && state.inCall) hangupVoice();
     const targetPage = getTargetRoomPage();
     const check = await canEnterPage(targetPage);
     if (!check.allowed) {
@@ -2593,6 +2598,7 @@
     if (newPass.length < 4) { profError.textContent = "Passcode must be at least 4 characters."; profError.style.display = "block"; return; }
 
     const roomChanged = newPass !== state.passcode;
+    if (roomChanged) leaveAudioMesh();
     state.nickname = newNick; state.bio = newBio; state.passcode = newPass; state.dp = { ...draftDp };
     state.roomId = simpleHash("medbook::" + newPass.toLowerCase());
     state.roomProfiles[state.clientId] = { name: state.nickname, bio: state.bio, dp: state.dp };
@@ -2605,7 +2611,7 @@
 
     closeProfileModal();
     renderMyProfileBtnDp();
-    if (roomChanged) { if (state.inCall) hangupVoice(); initFirebaseRoom(); }
+    if (roomChanged) { initFirebaseRoom(); joinAudioMesh(); }
     else { syncPresence(); syncMyProfileToFirebase(); }
     renderChatroomHeader();
     refreshMyChatAvatars();
@@ -2912,13 +2918,23 @@
   });
 
   /**********************************************************************
-   * 10. BOOK ICON SPLIT, SCREEN LOCK & MANUAL PANIC HIDE
+   * 10. BOOK ICON SPLIT & MANUAL PANIC HIDE (No Auto-Hide on Minimize!)
    **********************************************************************/
+  function unlockRemoteAudios() {
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    document.querySelectorAll("#remoteAudioContainer audio").forEach(a => {
+      if (a.paused && a.srcObject) a.play().catch(() => {});
+    });
+  }
+
   function openChatroom() {
     closeAllSheets(); closeGateModal();
     state.manualPanicSilenced = false;
     state.chatroomOpen = true;
     state.unreadCount = 0;
+
+    // Auto-connect in listen-only audio mode immediately upon entering chatroom!
+    joinAudioMesh();
 
     if (musicLocalGain && audioCtx) {
       const v = state.musicVolume / 100;
@@ -2926,6 +2942,7 @@
       musicSendGain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.05);
     }
     setAllRemoteAudioVolume(state.voiceVolume / 100);
+    unlockRemoteAudios();
 
     chatroomView.classList.add("open");
     document.getElementById("encBadgeText").textContent = hasWebCrypto
@@ -2938,6 +2955,9 @@
     updateBookDot();
   }
 
+  // Ensure mobile browser unlocks remote voice playback on any tap inside chatroom
+  chatroomView.addEventListener("pointerdown", unlockRemoteAudios, { passive: true });
+
   function hideSecretVisualsOnly() {
     state.chatroomOpen = false;
     state.playerOpen = false;
@@ -2949,12 +2969,6 @@
     document.getElementById("quickEmojiTray").classList.remove("open");
     updateBookDot();
   }
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden && (state.chatroomOpen || state.playerOpen)) {
-      hideSecretVisualsOnly();
-    }
-  });
 
   function triggerManualPanicHide() {
     state.manualPanicSilenced = true;
@@ -3037,7 +3051,11 @@
 
   function renderChatroomHeader() {
     const members = getMembersOnPage(state.connectedPage).slice(0, MAX_PER_PAGE);
-    const voiceIds = new Set(Object.keys(voiceParticipants));
+    const voiceIds = new Set(
+      Object.entries(voiceParticipants)
+        .filter(([, v]) => v && v.speaking)
+        .map(([id]) => id)
+    );
     if (state.inCall) voiceIds.add(state.clientId);
 
     const voiceCount = voiceIds.size;
@@ -3096,6 +3114,16 @@
       musicSendGain = audioCtx.createGain();
       mixDest = audioCtx.createMediaStreamDestination();
 
+      // Silent keepalive ensures WebRTC always has a live audio stream for instant listen-only & instant mic-on
+      try {
+        const silentSrc = audioCtx.createConstantSource();
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        silentSrc.connect(silentGain);
+        silentGain.connect(mixDest);
+        silentSrc.start();
+      } catch (e) {}
+
       const vol = state.musicVolume / 100;
       musicLocalGain.gain.value = vol;
       musicSendGain.gain.value = vol;
@@ -3105,7 +3133,7 @@
       localMediaSource.connect(musicSendGain);
       musicSendGain.connect(mixDest);
     }
-    if (audioCtx.state === "suspended") audioCtx.resume();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
   }
 
   const seekSlider = document.getElementById("seekSlider");
@@ -3117,6 +3145,8 @@
   const playlistCard = document.getElementById("playlistCard");
   const localFileInput = document.getElementById("localFileInput");
   const heroDisc = document.getElementById("heroDisc");
+  const quickVolPop = document.getElementById("quickVolPop");
+  const btnQuickVol = document.getElementById("btnQuickVol");
 
   function updatePlayIcons() {
     const svgPath = state.isPlaying ? `<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>` : `<path d="M8 5v14l11-7z"/>`;
@@ -3133,7 +3163,7 @@
       miniLabel = state.isPlaying ? "Live Stream · Playing" : "Live Stream · Paused";
     } else if (state.localIndex >= 0 && state.localTracks[state.localIndex]) {
       title = state.localTracks[state.localIndex].name;
-      sub = state.inCall && state.isPlaying ? "Local MP3 · Streaming Live" : (state.isPlaying ? "Local MP3 · Playing" : "Local MP3 · Paused");
+      sub = state.audioMeshJoined && state.isPlaying ? "Local MP3 · Streaming Live" : (state.isPlaying ? "Local MP3 · Playing" : "Local MP3 · Paused");
       miniLabel = state.isPlaying ? "Now Playing" : "Paused · Tap to Expand";
     } else if (state.remoteTitle) { title = state.remoteTitle; sub = "Playing on partner's device"; }
 
@@ -3145,6 +3175,7 @@
 
   function openPlayerView(expandList = false) {
     state.playerOpen = true;
+    quickVolPop.classList.remove("open");
     playerView.classList.add("open");
     if (expandList) playlistCard.classList.add("open");
     syncPlayerLabels(); renderSongList();
@@ -3154,10 +3185,20 @@
   document.getElementById("btnMiniPlaylist").onclick = () => openPlayerView(true);
   document.getElementById("btnClosePlayer").onclick = () => { state.playerOpen = false; playerView.classList.remove("open"); };
   document.getElementById("btnTogglePlaylist").onclick = () => playlistCard.classList.toggle("open");
-  document.getElementById("btnQuickVol").onclick = () => {
-    document.getElementById("quickVolPop").classList.toggle("open");
-    updateSliderFill(miniMusicVol); updateSliderFill(miniVoiceVol);
+
+  // Volume popover toggle + auto-close when touching anywhere outside
+  btnQuickVol.onclick = (e) => {
+    e.stopPropagation();
+    quickVolPop.classList.toggle("open");
+    updateSliderFill(miniMusicVol);
+    updateSliderFill(miniVoiceVol);
   };
+  document.addEventListener("pointerdown", (e) => {
+    if (quickVolPop.classList.contains("open") && !e.target.closest("#quickVolPop") && !e.target.closest("#btnQuickVol")) {
+      quickVolPop.classList.remove("open");
+    }
+  });
+
   document.getElementById("btnAddSongs").onclick = () => localFileInput.click();
 
   localFileInput.addEventListener("change", async (e) => {
@@ -3233,13 +3274,14 @@
     state.localIndex = idx;
     const tr = state.localTracks[idx];
     ensureAudioPipeline();
+    if (!state.audioMeshJoined) joinAudioMesh();
     const v = state.musicVolume / 100;
     musicLocalGain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.04);
     musicSendGain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.04);
     localAudio.src = tr.url; localAudio.currentTime = 0; localAudio.play().catch(() => {});
     state.isPlaying = true;
-    state.streamingBy = state.inCall ? state.clientId : "";
-    state.streamingByName = state.inCall ? state.nickname : "";
+    state.streamingBy = state.audioMeshJoined ? state.clientId : "";
+    state.streamingByName = state.audioMeshJoined ? state.nickname : "";
     updatePlayIcons(); syncPlayerLabels(); renderSongList(); updateStealthMediaSession(); updateBookDot();
 
     pushMusicState({
@@ -3258,6 +3300,7 @@
 
     if (!partnerStreaming && state.localIndex >= 0) {
       ensureAudioPipeline();
+      if (!state.audioMeshJoined) joinAudioMesh();
       const v = state.musicVolume / 100;
       musicLocalGain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.04);
       musicSendGain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.04);
@@ -3269,8 +3312,8 @@
     updatePlayIcons(); syncPlayerLabels(); updateBookDot();
     pushMusicState({
       isPlaying: nextPlay,
-      streamingBy: (nextPlay && state.inCall && state.localIndex >= 0 && !partnerStreaming) ? state.clientId : (partnerStreaming ? state.streamingBy : ""),
-      streamingByName: (nextPlay && state.inCall && state.localIndex >= 0 && !partnerStreaming) ? state.nickname : state.streamingByName
+      streamingBy: (nextPlay && state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.clientId : (partnerStreaming ? state.streamingBy : ""),
+      streamingByName: (nextPlay && state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.nickname : state.streamingByName
     });
   }
 
@@ -3404,7 +3447,7 @@
   }
 
   /**********************************************************************
-   * 12. GROUP VOICE CALL (WebRTC Mesh)
+   * 12. GROUP VOICE CALL (Auto-Listen on Room Entry + Instant Mic Toggle)
    **********************************************************************/
   const ICE_SERVERS = {
     iceServers: [
@@ -3420,14 +3463,16 @@
   const voiceBtnText = document.getElementById("voiceBtnText");
   const btnMicMute = document.getElementById("btnMicMute");
 
-  async function initMicAndMixer() {
+  async function initMicIntoMixer() {
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
     ensureAudioPipeline();
     micSourceNode = audioCtx.createMediaStreamSource(localStream);
-    micGainNode = audioCtx.createGain(); micGainNode.gain.value = 1.0;
-    micSourceNode.connect(micGainNode); micGainNode.connect(mixDest);
+    micGainNode = audioCtx.createGain();
+    micGainNode.gain.value = 1.0;
+    micSourceNode.connect(micGainNode);
+    micGainNode.connect(mixDest);
     return mixDest.stream;
   }
 
@@ -3441,9 +3486,14 @@
     mixDest.stream.getTracks().forEach(track => pc.addTrack(track, mixDest.stream));
 
     const audioEl = document.createElement("audio");
-    audioEl.autoplay = true; audioEl.playsInline = true; audioEl.volume = state.voiceVolume / 100;
+    audioEl.autoplay = true; audioEl.playsInline = true;
+    audioEl.volume = state.manualPanicSilenced ? 0 : (state.voiceVolume / 100);
     document.getElementById("remoteAudioContainer").appendChild(audioEl);
-    pc.ontrack = (e) => { audioEl.srcObject = e.streams[0]; };
+    pc.ontrack = (e) => {
+      audioEl.srcObject = e.streams[0];
+      audioEl.volume = state.manualPanicSilenced ? 0 : (state.voiceVolume / 100);
+      audioEl.play().catch(() => {});
+    };
 
     const myCand = isCaller ? "callerCandidates" : "calleeCandidates";
     const remoteCand = isCaller ? "calleeCandidates" : "callerCandidates";
@@ -3495,45 +3545,40 @@
     delete meshPeers[peerId];
   }
 
-  async function startVoiceCall() {
-    if (isLiveFirebase && Object.keys(voiceParticipants).length >= MAX_PER_PAGE) return;
-    try { await initMicAndMixer(); }
-    catch (err) { alert("Microphone permission is needed for Voice."); return; }
-
-    state.inCall = true; state.micMuted = false;
-    btnVoiceToggle.classList.add("active"); voiceBtnText.textContent = "Leave";
-    btnMicMute.style.display = "inline-flex"; btnMicMute.textContent = "Mute"; btnMicMute.classList.remove("muted");
-
-    if (state.isPlaying && state.localIndex >= 0) {
-      pushMusicState({ streamingBy: state.clientId, streamingByName: state.nickname });
-    }
-    updateStealthMediaSession();
-
-    if (isLiveFirebase && state.authenticated) {
-      const myRef = db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/voicePeers/${state.clientId}`);
-      await myRef.set({ name: state.nickname, ts: Date.now() });
-      myRef.onDisconnect().remove();
+  // Automatically joins listen-only audio mesh when entering the room (no mic permission needed!)
+  async function joinAudioMesh() {
+    ensureAudioPipeline();
+    if (!isLiveFirebase || !state.authenticated) return;
+    if (state.audioMeshJoined) {
       Object.entries(voiceParticipants).forEach(([pid, pd]) => {
         if (pid !== state.clientId) connectToVoicePeer(pid, pd.name);
       });
+      return;
     }
-    renderChatroomHeader(); syncPlayerLabels(); updateBookDot();
+    if (Object.keys(voiceParticipants).length >= MAX_PER_PAGE) return;
+
+    state.audioMeshJoined = true;
+    const myRef = db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/voicePeers/${state.clientId}`);
+    await myRef.set({ name: state.nickname, speaking: state.inCall, ts: Date.now() });
+    myRef.onDisconnect().remove();
+
+    Object.entries(voiceParticipants).forEach(([pid, pd]) => {
+      if (pid !== state.clientId) connectToVoicePeer(pid, pd.name);
+    });
+    updateStealthMediaSession();
+    renderChatroomHeader();
+    updateBookDot();
   }
 
-  function hangupVoice() {
-    state.inCall = false;
-    btnVoiceToggle.classList.remove("active"); voiceBtnText.textContent = "Voice";
-    btnMicMute.style.display = "none";
-
+  // Full audio mesh disconnect (used only when leaving page or changing passcode)
+  function leaveAudioMesh() {
+    stopMicOnly();
+    state.audioMeshJoined = false;
     Object.keys(meshPeers).forEach(pid => {
       if (isLiveFirebase && meshPeers[pid].pairRef) meshPeers[pid].pairRef.remove();
       closePeer(pid);
     });
     meshPeers = {};
-
-    if (micSourceNode) { try { micSourceNode.disconnect(); } catch (e) {} micSourceNode = null; }
-    if (micGainNode) { try { micGainNode.disconnect(); } catch (e) {} micGainNode = null; }
-    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
 
     if (state.streamingBy === state.clientId) {
       state.streamingBy = ""; state.streamingByName = "";
@@ -3541,13 +3586,52 @@
         db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/music`).update({ streamingBy: "", streamingByName: "" });
       }
     }
-    if (isLiveFirebase && state.authenticated) {
+    if (isLiveFirebase && state.authenticated && state.roomId) {
       db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/voicePeers/${state.clientId}`).remove();
     }
     renderChatroomHeader(); syncPlayerLabels(); updateBookDot();
   }
 
-  btnVoiceToggle.onclick = () => state.inCall ? hangupVoice() : startVoiceCall();
+  // Turn ON microphone to speak (streams instantly over already-connected audio mesh!)
+  async function startVoiceCall() {
+    try { await initMicIntoMixer(); }
+    catch (err) { alert("Microphone permission is needed to speak."); return; }
+
+    state.inCall = true; state.micMuted = false;
+    btnVoiceToggle.classList.add("active"); voiceBtnText.textContent = "Mic On";
+    btnMicMute.style.display = "inline-flex"; btnMicMute.textContent = "Mute"; btnMicMute.classList.remove("muted");
+
+    await joinAudioMesh();
+    if (isLiveFirebase && state.authenticated) {
+      db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/voicePeers/${state.clientId}`).update({
+        name: state.nickname, speaking: true
+      });
+    }
+    if (state.isPlaying && state.localIndex >= 0) {
+      pushMusicState({ streamingBy: state.clientId, streamingByName: state.nickname });
+    }
+    updateStealthMediaSession();
+    renderChatroomHeader(); syncPlayerLabels(); updateBookDot();
+  }
+
+  // Turn OFF your microphone while keeping listen-only connection alive!
+  function stopMicOnly() {
+    state.inCall = false;
+    state.micMuted = false;
+    btnVoiceToggle.classList.remove("active"); voiceBtnText.textContent = "Voice";
+    btnMicMute.style.display = "none";
+
+    if (micSourceNode) { try { micSourceNode.disconnect(); } catch (e) {} micSourceNode = null; }
+    if (micGainNode) { try { micGainNode.disconnect(); } catch (e) {} micGainNode = null; }
+    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+
+    if (isLiveFirebase && state.authenticated && state.audioMeshJoined) {
+      db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/voicePeers/${state.clientId}`).update({ speaking: false });
+    }
+    renderChatroomHeader(); syncPlayerLabels(); updateBookDot();
+  }
+
+  btnVoiceToggle.onclick = () => state.inCall ? stopMicOnly() : startVoiceCall();
   btnMicMute.onclick = () => {
     if (!localStream) return;
     state.micMuted = !state.micMuted;
@@ -3889,13 +3973,20 @@
     activeVoicePeersRef = db.ref(`${pBase}/voicePeers`);
     activeVoicePeersRef.on("child_added", snap => {
       voiceParticipants[snap.key] = snap.val();
-      if (state.inCall && snap.key !== state.clientId) connectToVoicePeer(snap.key, snap.val().name);
+      if (state.audioMeshJoined && snap.key !== state.clientId) connectToVoicePeer(snap.key, snap.val().name);
       renderChatroomHeader();
+      updateBookDot();
+    });
+    activeVoicePeersRef.on("child_changed", snap => {
+      voiceParticipants[snap.key] = snap.val();
+      renderChatroomHeader();
+      updateBookDot();
     });
     activeVoicePeersRef.on("child_removed", snap => {
       delete voiceParticipants[snap.key];
       closePeer(snap.key);
       renderChatroomHeader();
+      updateBookDot();
     });
   }
 
