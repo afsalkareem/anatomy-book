@@ -1268,6 +1268,26 @@
     #fullImg { position: fixed; inset: 0; background: #000; z-index: 999; display: none; align-items: center; justify-content: center; }
     #fullImg img { max-width: 100%; max-height: 100%; }
     #toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: #222; color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 13px; z-index: 999; display: none; }
+    .voice-strip-row .avatar-row { flex: 1; min-width: 0; }
+    .avatar-row > * { flex-shrink: 0; }
+    .avatar-pill-name { max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wa-send-btn[title="Hold to record"] { width: 52px; height: 52px; min-width: 52px; border-radius: 50%; }
+    #recBar { position: fixed; left: 8px; right: 70px; bottom: calc(env(safe-area-inset-bottom, 0px) + 10px); z-index: 998; display: none; align-items: center; justify-content: space-between; padding: 0 16px; height: 48px; border-radius: 24px; background: #1f2c34; color: #fff; font-size: 13px; }
+    #recBar button { background: none; border: none; color: #ff6b6b; font-size: 14px; font-weight: 600; }
+    /* premium chat skin */
+    #btnLockPage { display: none !important; }
+    #btnPower { color: #ff5a5f; }
+    .voice-strip, .compact-music-bar { border: 1px solid var(--sec-border); border-radius: 18px; margin: 6px 8px 0; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+    .chat-area { padding: 10px 12px 16px; gap: 8px; background-image: radial-gradient(circle at 20% 10%, rgba(99,102,241,.10), transparent 45%), radial-gradient(circle at 90% 80%, rgba(236,72,153,.08), transparent 45%); }
+    .chat-bubble { border-radius: 18px !important; padding: 8px 12px !important; box-shadow: 0 1px 3px rgba(0,0,0,.18); line-height: 1.45; }
+    .chat-row.me .chat-bubble { background: linear-gradient(135deg, #4f46e5, #7c3aed) !important; color: #fff !important; border-bottom-right-radius: 5px !important; }
+    .chat-row.me .msg-inline-meta { color: rgba(255,255,255,.75) !important; }
+    .chat-row.them .chat-bubble { border-bottom-left-radius: 5px !important; }
+    .wa-input-pill { border-radius: 26px !important; min-height: 48px; box-shadow: 0 2px 10px rgba(0,0,0,.16); }
+    .wa-send-btn { background: linear-gradient(135deg, #4f46e5, #7c3aed) !important; color: #fff !important; border: none !important; }
+    #micBig { position: fixed; width: 104px; height: 104px; border-radius: 50%; background: #7c3aed; box-shadow: 0 0 0 14px rgba(124,58,237,.25); display: none; align-items: center; justify-content: center; z-index: 999; pointer-events: none; }
+    #micBig svg { width: 44px; height: 44px; color: #fff; }
+    #lockHint { position: fixed; z-index: 999; display: none; padding: 14px 10px; border-radius: 30px; background: #1f2c34; color: #fff; text-align: center; font-size: 20px; pointer-events: none; }
   </style>
 </head>
 <body>
@@ -3002,7 +3022,8 @@
     if (musicLocalGain && audioCtx) { musicLocalGain.gain.value = 0; musicSendGain.gain.value = 0; }
     if (micGainNode) micGainNode.gain.value = 0;
     if (localStream) {
-      localStream.getAudioTracks().forEach(t => t.enabled = false);
+      localStream.getAudioTracks().forEach(t => t.stop());
+      state.micMuted = true;
       state.micMuted = true;
       document.getElementById("btnMicMute").textContent = "Unmute";
       document.getElementById("btnMicMute").classList.add("muted");
@@ -3655,11 +3676,17 @@
   }
 
   btnVoiceToggle.onclick = () => state.inCall ? stopMicOnly() : startVoiceCall();
-  btnMicMute.onclick = () => {
-    if (!localStream) return;
+  btnMicMute.onclick = async () => {
+    if (!state.inCall) return;
     state.micMuted = !state.micMuted;
-    localStream.getAudioTracks().forEach(t => t.enabled = !state.micMuted);
-    if (micGainNode) micGainNode.gain.value = state.micMuted ? 0 : 1.0;
+    if (localStream) localStream.getTracks().forEach(t => t.stop());
+    localStream = null;
+    if (micSourceNode) micSourceNode.disconnect();
+    if (micGainNode) micGainNode.disconnect();
+    micSourceNode = micGainNode = null;
+    if (!state.micMuted) {
+      try { await initMicIntoMixer(); } catch (e) { state.micMuted = true; }
+    }
     btnMicMute.textContent = state.micMuted ? "Unmute" : "Mute";
     btnMicMute.classList.toggle("muted", state.micMuted);
   };
@@ -4124,9 +4151,38 @@
   document.getElementById("chatroomView").addEventListener("click", () => setTimeout(swapMic, 0));
   swapMic();
 
-  let recorder = null, holding = false;
+  let recorder = null, holding = false, locked = false, startX = 0, startY = 0, tick = null;
+  const micIcon = micBtn.innerHTML, sendIcon = svg("M22 2L11 13M22 2l-7 20-4-9-9-4z");
+  const recBar = document.body.appendChild(Object.assign(document.createElement("div"), { id: "recBar" }));
+  const recTime = document.createElement("span"), recHint = document.createElement("span");
+  const recDel = Object.assign(document.createElement("button"), { type: "button", textContent: "Delete" });
+  recBar.append(recTime, recHint, recDel);
+
+  const micBig = document.body.appendChild(Object.assign(document.createElement("div"), { id: "micBig", innerHTML: micIcon }));
+  const lockHint = document.body.appendChild(Object.assign(document.createElement("div"), { id: "lockHint", innerHTML: "🔒<br>▲" }));
+  let micBox = null;
+  function moveBig(dx, dy) {
+    micBig.style.left = Math.min(innerWidth - 118, micBox.left + micBox.width / 2 - 52 + dx) + "px";
+    micBig.style.top = (micBox.top + micBox.height / 2 - 66 + dy) + "px";
+  }
+  function hideBig() { micBig.style.display = lockHint.style.display = "none"; }
+
+  function stopRec(cancel) {
+    hideBig();
+    holding = locked = false;
+    clearInterval(tick);
+    recBar.style.display = "none";
+    micBtn.innerHTML = micIcon; micBtn.style.background = ""; micBtn.style.transform = "";
+    if (recorder && recorder.state === "recording") { recorder.cancel = cancel === true; recorder.stop(); }
+    recorder = null;
+  }
+  recDel.onclick = () => stopRec(true);
+
   micBtn.onpointerdown = async e => {
-    e.preventDefault(); holding = true;
+    e.preventDefault();
+    if (locked) return stopRec();
+    if (holding || recorder) return;
+    holding = true; startX = e.clientX; startY = e.clientY;
     micBtn.setPointerCapture(e.pointerId);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -4134,16 +4190,37 @@
       const chunks = [], r = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
       r.ondataavailable = ev => chunks.push(ev.data);
       r.onstop = async () => {
-        clearTimeout(r.limit); micBtn.style.background = ""; micBtn.style.transform = "";
         stream.getTracks().forEach(t => t.stop());
-        sendMedia("audio", await toDataUrl(new Blob(chunks, { type: r.mimeType.split(";")[0] })), "🎤 Voice");
+        if (!r.cancel) sendMedia("audio", await toDataUrl(new Blob(chunks, { type: r.mimeType.split(";")[0] })), "🎤 Voice");
       };
-      r.start(); recorder = r; micBtn.style.background = "#e53935"; micBtn.style.transform = "scale(1.25)";
-      r.limit = setTimeout(stopRec, 45000);
-    } catch (err) { toast("Mic not available"); }
+      r.start(); recorder = r;
+      const t0 = Date.now();
+      const show = () => {
+        const sec = Math.floor((Date.now() - t0) / 1000);
+        recTime.textContent = `🔴 0:${String(sec).padStart(2, "0")}`;
+        if (sec >= 45) stopRec();
+      };
+      show(); tick = setInterval(show, 500);
+      recHint.textContent = "◀ Cancel · ▲ Lock"; recDel.style.display = "none"; recBar.style.display = "flex";
+      micBox = micBtn.getBoundingClientRect();
+      moveBig(0, 0); micBig.style.display = "flex";
+      lockHint.style.left = (micBox.left + micBox.width / 2 - 22) + "px";
+      lockHint.style.top = (micBox.top - 170) + "px"; lockHint.style.display = "block";
+      navigator.vibrate?.(30);
+    } catch (err) { holding = false; toast("Mic not available"); }
   };
-  function stopRec() { holding = false; if (recorder && recorder.state === "recording") recorder.stop(); recorder = null; }
-  micBtn.onpointerup = micBtn.onpointercancel = stopRec;
+  micBtn.onpointermove = e => {
+    if (!holding || locked || !recorder) return;
+    moveBig(Math.min(0, e.clientX - startX), Math.min(0, e.clientY - startY));
+    if (e.clientX - startX < -80) { stopRec(true); return toast("🗑 Voice deleted"); }
+    if (e.clientY - startY < -70) {
+      locked = true; hideBig(); navigator.vibrate?.(30);
+      recHint.textContent = "🔒 Locked"; recDel.style.display = "";
+      micBtn.innerHTML = sendIcon; micBtn.style.background = ""; micBtn.style.transform = "";
+    }
+  };
+  micBtn.onpointerup = () => { if (!locked) stopRec(); };
+  micBtn.onpointercancel = () => { if (!locked) stopRec(true); };
 
   chatInput.addEventListener("focus", () => { document.body.classList.add("kb"); setTimeout(() => scrollChatBottom(true), 300); });
   chatInput.addEventListener("blur", () => document.body.classList.remove("kb"));
@@ -4159,7 +4236,7 @@
       ["profileModal"], ["gateModal"], ["msgActionBackdrop", closeMsgActions], ["quickVolPop"], ["quickEmojiTray"],
       [playerView.id, () => { state.playerOpen = false; playerView.classList.remove("open"); }],
       ["aaSheet", closeAllSheets], ["tocSheet", closeAllSheets],
-      ["chatroomView", hideSecretVisualsOnly]
+      ["chatroomView", () => { stopRec(true); hideSecretVisualsOnly(); }]
     ];
     const top = layers.find(([id]) => isOpen(id));
     if (!top) return false;
@@ -4188,6 +4265,19 @@
     location.reload();
   };
   document.getElementById("profileModal").firstElementChild.appendChild(outBtn);
+
+  const power = Object.assign(document.createElement("button"), { type: "button", id: "btnPower", className: "sec-icon-btn", title: "Exit" });
+  power.innerHTML = svg("M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0");
+  document.getElementById("btnLockPage").after(power);
+  power.onclick = () => {
+    stopRec(true);
+    state.manualPanicSilenced = true;
+    leaveAudioMesh();
+    localAudio.pause();
+    hideSecretVisualsOnly();
+    window.close();
+    setTimeout(() => location.reload(), 150);
+  };
 
   // Boot App
   applyMusicVolume(state.musicVolume);
