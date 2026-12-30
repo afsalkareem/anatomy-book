@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" id="metaIosBar" />
@@ -1259,6 +1259,14 @@
     .seen-time { font-size: 11px; color: var(--sec-muted); }
 
     .tiny-hint { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
+    .chat-area > :first-child { margin-top: auto; }
+    body.kb .voice-strip, body.kb .compact-music-bar { padding-top: 3px; padding-bottom: 3px; zoom: .85; }
+    .mbtn { background: none; border: none; font-size: 20px; color: inherit; touch-action: none; }
+    .chat-media { display: block; max-width: 100%; border-radius: 8px; max-height: 260px; }
+    audio.chat-media { width: 220px; }
+    #fullImg { position: fixed; inset: 0; background: #000; z-index: 999; display: none; align-items: center; justify-content: center; }
+    #fullImg img { max-width: 100%; max-height: 100%; }
+    #toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: #222; color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 13px; z-index: 999; display: none; }
   </style>
 </head>
 <body>
@@ -3779,7 +3787,7 @@
     row.classList.add("has-reacts");
   }
 
-  function appendChatBubble(msgId, senderId, senderName, text, ts, replyTo) {
+  function appendChatBubble(msgId, senderId, senderName, text, ts, replyTo, media) {
     if (document.getElementById(`msg_${msgId}`)) return;
     const isMe = senderId === state.clientId;
     const t = new Date(ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -3869,6 +3877,8 @@
 
     row.appendChild(dpSlot);
     row.appendChild(bubble);
+    const mediaEl = makeMedia(media);
+    if (mediaEl) bubble.insertBefore(mediaEl, bubble.lastElementChild);
     chatList.appendChild(row);
     renderReactionsOnRow(msgId);
     scrollChatBottom(false);
@@ -3884,8 +3894,8 @@
   });
   btnScrollBottom.onclick = () => scrollChatBottom(true);
 
-  async function sendChatMessage(text, replyTo = null) {
-    const encrypted = await encryptObj({ senderName: state.nickname, text, replyTo });
+  async function sendChatMessage(text, replyTo = null, media = null) {
+    const encrypted = await encryptObj({ senderName: state.nickname, text, replyTo, media });
     const rec = { senderId: state.clientId, ...encrypted, ts: Date.now() };
     if (isLiveFirebase && state.authenticated) {
       db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/chat`).push(rec);
@@ -3942,14 +3952,17 @@
     activeChatRef.on("child_added", async snap => {
       const rec = snap.val();
       if (!rec) return;
+      if (rec.ts < Date.now() - 86400000) { snap.ref.remove(); return; }
       const dec = await decryptObj(rec);
       if (!dec) return;
-      appendChatBubble(snap.key, rec.senderId, dec.senderName, dec.text, rec.ts, dec.replyTo || null);
+      appendChatBubble(snap.key, rec.senderId, dec.senderName, dec.text, rec.ts, dec.replyTo || null, dec.media);
       if (rec.senderId !== state.clientId && !state.chatroomOpen) {
         state.unreadCount++;
         updateBookDot();
       }
     });
+
+    activeChatRef.on("child_removed", snap => document.getElementById(`msg_${snap.key}`)?.remove());
 
     activeReactionsRef = db.ref(`${pBase}/reactions`);
     activeReactionsRef.on("value", snap => {
@@ -4053,6 +4066,110 @@
     syncMyProfileToFirebase();
     attachPageListeners();
   }
+
+
+  /* ===== Media messages ===== */
+  const MEDIA_RE = { image: /^data:image\/(jpeg|gif);base64,[A-Za-z0-9+\/]+=*$/, audio: /^data:audio\/(webm|mp4|ogg)[^,]*;base64,[A-Za-z0-9+\/]+=*$/ };
+  const fullImg = document.body.appendChild(Object.assign(document.createElement("div"), { id: "fullImg" }));
+  fullImg.onclick = () => fullImg.style.display = "none";
+  function makeMedia(m) {
+    if (!m || !MEDIA_RE[m.type] || !MEDIA_RE[m.type].test(m.data)) return null;
+    const el = document.createElement(m.type === "image" ? "img" : "audio");
+    el.className = "chat-media"; el.src = m.data;
+    if (m.type === "audio") el.controls = true;
+    el.addEventListener("click", e => {
+      e.stopPropagation();
+      if (m.type !== "image") return;
+      fullImg.replaceChildren(Object.assign(new Image(), { src: m.data }));
+      fullImg.style.display = "flex";
+    });
+    return el;
+  }
+  const toDataUrl = blob => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+  function sendMedia(type, data, label) {
+    const reply = state.replyDraft ? { ...state.replyDraft } : null;
+    clearReplyDraft();
+    sendChatMessage(label, reply, { type, data });
+  }
+
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: "image/*" });
+  pick.onchange = async () => {
+    const f = pick.files[0]; pick.value = "";
+    if (!f) return;
+    if (f.type === "image/gif") {
+      if (f.size > 1500000) return toast("GIF too large");
+      return sendMedia("image", await toDataUrl(f), "GIF");
+    }
+    const bmp = await createImageBitmap(f), k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+    const c = Object.assign(document.createElement("canvas"), { width: bmp.width * k, height: bmp.height * k });
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    sendMedia("image", c.toDataURL("image/jpeg", 0.7), "📷 Photo");
+  };
+  const mkBtn = icon => Object.assign(document.createElement("button"), { type: "button", className: "mbtn", textContent: icon });
+  const attachBtn = mkBtn("📎"), micBtn = mkBtn("🎤");
+  attachBtn.onclick = () => pick.click();
+  document.querySelector(".wa-input-pill").appendChild(attachBtn);
+  btnSendMsg.after(micBtn);
+  const swapMic = () => {
+    const empty = !chatInput.value.trim();
+    micBtn.style.display = empty ? "" : "none";
+    btnSendMsg.style.display = empty ? "none" : "";
+  };
+  ["input", "keyup", "focus", "blur"].forEach(ev => chatInput.addEventListener(ev, swapMic));
+  document.getElementById("chatroomView").addEventListener("click", () => setTimeout(swapMic, 0));
+  swapMic();
+
+  let recorder = null, holding = false;
+  micBtn.onpointerdown = async e => {
+    e.preventDefault(); holding = true;
+    micBtn.setPointerCapture(e.pointerId);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!holding) return stream.getTracks().forEach(t => t.stop());
+      const chunks = [], r = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      r.ondataavailable = ev => chunks.push(ev.data);
+      r.onstop = async () => {
+        clearTimeout(r.limit); micBtn.textContent = "🎤";
+        stream.getTracks().forEach(t => t.stop());
+        sendMedia("audio", await toDataUrl(new Blob(chunks, { type: r.mimeType.split(";")[0] })), "🎤 Voice");
+      };
+      r.start(); recorder = r; micBtn.textContent = "🔴";
+      r.limit = setTimeout(stopRec, 45000);
+    } catch (err) { toast("Mic not available"); }
+  };
+  function stopRec() { holding = false; if (recorder && recorder.state === "recording") recorder.stop(); recorder = null; }
+  micBtn.onpointerup = micBtn.onpointercancel = stopRec;
+
+  chatInput.addEventListener("focus", () => { document.body.classList.add("kb"); setTimeout(() => scrollChatBottom(true), 300); });
+  chatInput.addEventListener("blur", () => document.body.classList.remove("kb"));
+
+  /* ===== Back button ===== */
+  const toastEl = document.body.appendChild(Object.assign(document.createElement("div"), { id: "toast" }));
+  function toast(msg) { toastEl.textContent = msg; toastEl.style.display = "block"; setTimeout(() => toastEl.style.display = "none", 2000); }
+  let exiting = false;
+  const arm = () => { if (!exiting && !history.state?.guard) history.pushState({ guard: true }, ""); };
+  document.addEventListener("pointerdown", arm, true);
+  const isOpen = id => document.getElementById(id)?.classList.contains("open");
+  function closeTopLayer() {
+    if (fullImg.style.display === "flex") { fullImg.style.display = "none"; return true; }
+    const layers = [
+      ["storySeenModal"], ["storyViewer", closeStoryViewer], ["storyCreateModal"], ["userCardModal"],
+      ["profileModal"], ["gateModal"], ["msgActionBackdrop", closeMsgActions], ["quickVolPop"], ["quickEmojiTray"],
+      [playerView.id, () => { state.playerOpen = false; playerView.classList.remove("open"); }],
+      ["aaSheet", closeAllSheets], ["tocSheet", closeAllSheets],
+      ["chatroomView", hideSecretVisualsOnly]
+    ];
+    const top = layers.find(([id]) => isOpen(id));
+    if (!top) return false;
+    top[1] ? top[1]() : document.getElementById(top[0]).classList.remove("open");
+    return true;
+  }
+  window.addEventListener("popstate", () => {
+    if (closeTopLayer()) return arm();
+    exiting = true;
+    toast("Press back again to exit");
+    setTimeout(() => { exiting = false; arm(); }, 2000);
+  });
 
   // Boot App
   applyMusicVolume(state.musicVolume);
