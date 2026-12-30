@@ -1351,6 +1351,14 @@
     #ptr { position: fixed; top: -46px; left: 50%; margin-left: -19px; width: 38px; height: 38px; border-radius: 50%; background: #fff; color: #333; box-shadow: 0 2px 10px #0004; display: flex; align-items: center; justify-content: center; font-size: 20px; z-index: 999; }
     #ptr.spin { animation: spin .6s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
+    /* song list grows with songs, then scrolls */
+    #playerView .player-body { min-height: 0; }
+    #playerView .playlist-card { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 200px; overflow: hidden; }
+    #playerView .playlist-drawer-body { max-height: none !important; min-height: 0; overflow-y: auto; }
+    #playerView .song-list { max-height: none !important; overflow: visible; }
+    #songSearch { width: 100%; box-sizing: border-box; flex-shrink: 0; margin-bottom: 8px; padding: 10px 16px; border-radius: 22px; border: 1px solid var(--sec-border); background: var(--sec-surface-2); color: var(--sec-text); font-size: 14px; outline: none; position: sticky; top: 0; z-index: 2; }
+    #songSearch:focus { border-color: #d4af37; }
+    body.gold #playerView .song-list > .active { background: #1d1708 !important; }
   </style>
 </head>
 <body>
@@ -3084,13 +3092,7 @@
     localAudio.pause();
     if (musicLocalGain && audioCtx) { musicLocalGain.gain.value = 0; musicSendGain.gain.value = 0; }
     if (micGainNode) micGainNode.gain.value = 0;
-    if (localStream) {
-      localStream.getAudioTracks().forEach(t => t.stop());
-      state.micMuted = true;
-      state.micMuted = true;
-      document.getElementById("btnMicMute").textContent = "Unmute";
-      document.getElementById("btnMicMute").classList.add("muted");
-    }
+    if (state.inCall) stopMicOnly();
     setAllRemoteAudioVolume(0);
     updatePlayIcons();
     updateBookDot();
@@ -4419,6 +4421,23 @@
     location.replace(location.pathname + "?u=" + Date.now());
   });
 
+  // Song search
+  const songList = document.getElementById("songList");
+  const songSearch = Object.assign(document.createElement("input"), { id: "songSearch", type: "search", placeholder: "Search your songs" });
+  songList.before(songSearch);
+  const filterSongs = () => {
+    const q = songSearch.value.trim().toLowerCase();
+    [...songList.children].forEach(row => row.style.display = row.textContent.toLowerCase().includes(q) ? "" : "none");
+  };
+  songSearch.addEventListener("input", filterSongs);
+  new MutationObserver(filterSongs).observe(songList, { childList: true });
+
+  // Refresh icon at the top right of the chatroom
+  const chatRefresh = Object.assign(document.createElement("button"), { type: "button", className: "sec-icon-btn", title: "Refresh" });
+  chatRefresh.innerHTML = svg("M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7");
+  chatRefresh.onclick = () => { sessionStorage.setItem("med_reopen", "1"); leaveAudioMesh(); location.replace(location.pathname + "?u=" + Date.now()); };
+  document.getElementById("btnPower").parentElement.appendChild(chatRefresh);
+
   // Boot App
   applyMusicVolume(state.musicVolume);
   updateSliderFill(miniVoiceVol);
@@ -4432,6 +4451,10 @@
     await deriveSecrets(state.passcode);
     state.authenticated = true;
     initFirebaseRoom();
+    if (sessionStorage.getItem("med_reopen")) {
+      sessionStorage.removeItem("med_reopen");
+      attemptOpenSecretSpace();
+    }
   });
 </script>
 </body>
