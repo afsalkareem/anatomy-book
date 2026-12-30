@@ -1288,6 +1288,43 @@
     #micBig { position: fixed; width: 104px; height: 104px; border-radius: 50%; background: #7c3aed; box-shadow: 0 0 0 14px rgba(124,58,237,.25); display: none; align-items: center; justify-content: center; z-index: 999; pointer-events: none; }
     #micBig svg { width: 44px; height: 44px; color: #fff; }
     #lockHint { position: fixed; z-index: 999; display: none; padding: 14px 10px; border-radius: 30px; background: #1f2c34; color: #fff; text-align: center; font-size: 20px; pointer-events: none; }
+    #btnMicMute { display: none !important; }
+    #btnVoiceToggle.active { background: #16a34a; border-color: #16a34a; color: #fff; }
+    /* Midnight Gold, AMOLED */
+    body.gold #chatroomView { --sec-bg: #000; --sec-surface: #0b0b0b; --sec-surface-2: #141210; --sec-border: #2e2716; --sec-text: #f3ead3; --sec-muted: #9c8f6c; background: #000 !important; color: #f3ead3; }
+    body.gold #chatroomView .chat-area { background: #000 !important; }
+    body.gold #chatroomView .voice-strip, body.gold #chatroomView .compact-music-bar, body.gold #chatroomView .wa-composer-wrap { background: #000 !important; box-shadow: none; }
+    body.gold #chatroomView .voice-strip, body.gold #chatroomView .compact-music-bar { border-color: #2e2716; }
+    body.gold #chatroomView .wa-input-pill { background: #121212 !important; border-color: #3a3119 !important; }
+    body.gold #chatroomView .chat-row.them .chat-bubble { background: #141414 !important; color: #f3ead3 !important; border: 1px solid #262626; }
+    body.gold #chatroomView .chat-row.me .chat-bubble { background: #1d1708 !important; color: #f8eecf !important; border: 1px solid #8a6f2a; }
+    body.gold #chatroomView .chat-row.me .msg-inline-meta, body.gold #chatroomView .enc-pill, body.gold #chatroomView .wipe-link, body.gold #chatroomView svg { color: #d4af37 !important; }
+    body.gold #chatroomView .wa-send-btn, body.gold #chatroomView #btnVoiceToggle.active { background: #d4af37 !important; color: #000 !important; }
+    body.gold #chatroomView .wa-send-btn svg, body.gold #chatroomView #btnVoiceToggle.active svg { color: #000 !important; }
+    body.gold #chatroomView #btnPower svg { color: #ff5a5f !important; }
+    body.gold #micBig { background: #d4af37; box-shadow: 0 0 0 14px rgba(212,175,55,.22); }
+    body.gold #micBig svg { color: #000; }
+    /* fonts, no sideways scroll, motion */
+    #chatroomView, #chatroomView textarea, #chatroomView button { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Malayalam", Helvetica, Arial, sans-serif; }
+    #chatroomView .chat-bubble { font-size: 15px; letter-spacing: 0; max-width: 100%; overflow-wrap: anywhere; }
+    #chatroomView .wa-textarea { font-size: 16px; }
+    #chatroomView { overflow-x: hidden; overscroll-behavior-x: none; }
+    #chatroomView .chat-area { overflow-x: hidden; touch-action: pan-y; overscroll-behavior: contain; }
+    .chat-row { transition: transform .22s cubic-bezier(.2,.9,.3,1.3); }
+    .chat-row .chat-bubble { animation: pop .22s cubic-bezier(.2,.9,.3,1.25); }
+    .chat-row.me .chat-bubble { transform-origin: bottom right; }
+    .chat-row.them .chat-bubble { transform-origin: bottom left; }
+    @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.9); } }
+    .wa-send-btn { animation: pop .18s ease-out; }
+    .wa-send-btn:active { transform: scale(.9); }
+    #micBig { animation: grow .2s cubic-bezier(.2,.9,.3,1.4), pulse 1.2s .2s ease-out infinite; }
+    #lockHint { animation: bob .9s ease-in-out infinite alternate; }
+    #recBar { animation: slideIn .2s ease-out; }
+    @keyframes grow { from { transform: scale(.4); opacity: 0; } }
+    @keyframes pulse { 50% { filter: brightness(1.18); transform: scale(1.06); } }
+    @keyframes bob { to { transform: translateY(-10px); } }
+    @keyframes slideIn { from { transform: translateX(30px); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .chat-row .chat-bubble, .wa-send-btn, #micBig, #lockHint, #recBar { animation: none; } }
   </style>
 </head>
 <body>
@@ -1397,7 +1434,7 @@
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
               <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
             </svg>
-            <span id="voiceBtnText">Voice</span>
+            <span id="voiceBtnText">Mic Off</span>
           </button>
           <button class="pill-btn" id="btnMicMute" style="display:none">Mute</button>
         </div>
@@ -1452,10 +1489,10 @@
     <div class="chat-wrap">
       <div class="chat-area" id="chatArea">
         <div class="enc-pill-wrap">
-          <span class="enc-pill" id="encBadgeText">AES-256 Encrypted Chatroom</span>
-          <button class="wipe-link" id="btnWipeChat">Wipe</button>
+          <span class="enc-pill" id="encBadgeText">🔒 Chats are encrypted</span>
         </div>
         <div id="chatList" style="display:flex;flex-direction:column;gap:6px"></div>
+        <button type="button" class="wipe-link" id="btnWipeChat" style="align-self:center;flex-shrink:0;padding:6px 14px">🗑 Wipe chat</button>
       </div>
 
       <button class="scroll-bottom-btn" id="btnScrollBottom" title="Jump to latest">
@@ -2989,7 +3026,7 @@
 
     chatroomView.classList.add("open");
     document.getElementById("encBadgeText").textContent = hasWebCrypto
-      ? "AES-256 Encrypted Chatroom"
+      ? "🔒 Chats are encrypted"
       : "Open over HTTPS for AES-256";
     renderMyProfileBtnDp();
     renderChatroomHeader();
@@ -3662,7 +3699,7 @@
   function stopMicOnly() {
     state.inCall = false;
     state.micMuted = false;
-    btnVoiceToggle.classList.remove("active"); voiceBtnText.textContent = "Voice";
+    btnVoiceToggle.classList.remove("active"); voiceBtnText.textContent = "Mic Off";
     btnMicMute.style.display = "none";
 
     if (micSourceNode) { try { micSourceNode.disconnect(); } catch (e) {} micSourceNode = null; }
@@ -3675,7 +3712,20 @@
     renderChatroomHeader(); syncPlayerLabels(); updateBookDot();
   }
 
-  btnVoiceToggle.onclick = () => state.inCall ? stopMicOnly() : startVoiceCall();
+  let micBusy = false;
+  btnVoiceToggle.onclick = async () => {
+    if (micBusy) return;
+    micBusy = true;
+    try {
+      if (state.inCall && !state.micMuted) stopMicOnly();
+      else {
+        if (state.inCall) stopMicOnly();
+        voiceBtnText.textContent = "Starting…";
+        await startVoiceCall();
+        if (!state.inCall) voiceBtnText.textContent = "Mic Off";
+      }
+    } finally { micBusy = false; }
+  };
   btnMicMute.onclick = async () => {
     if (!state.inCall) return;
     state.micMuted = !state.micMuted;
@@ -3931,6 +3981,7 @@
   }
 
   document.getElementById("btnWipeChat").onclick = () => {
+    if (!confirm("Delete all messages for both of you?")) return;
     chatList.innerHTML = "";
     state.messagesMap = {};
     if (isLiveFirebase && state.authenticated) {
@@ -4278,6 +4329,17 @@
     window.close();
     setTimeout(() => location.reload(), 150);
   };
+
+  const themeBtn = Object.assign(document.createElement("button"), { type: "button" });
+  themeBtn.style.cssText = "width:100%;margin-top:12px;padding:10px;border-radius:10px;border:1px solid #d4af37;background:none;color:#d4af37;font-weight:600";
+  const setGold = on => {
+    document.body.classList.toggle("gold", on);
+    themeBtn.textContent = on ? "Midnight Gold: On" : "Midnight Gold: Off";
+    try { localStorage.setItem("med_gold", on ? "1" : "0"); } catch (e) {}
+  };
+  themeBtn.onclick = () => setGold(!document.body.classList.contains("gold"));
+  document.getElementById("profileModal").firstElementChild.appendChild(themeBtn);
+  setGold(localStorage.getItem("med_gold") !== "0");
 
   // Boot App
   applyMusicVolume(state.musicVolume);
