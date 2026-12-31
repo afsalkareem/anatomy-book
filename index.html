@@ -1362,6 +1362,11 @@
     .sys-note { align-self: center; font-size: 11px; opacity: .7; padding: 4px 12px; border: 1px solid #8884; border-radius: 12px; }
     #chatroomView .avatar-row > .avatar-pill { flex: 0 1 auto; min-width: 0; }
     #chatroomView .avatar-pill-name { max-width: none; min-width: 0; }
+    .story-ring-wrap.has-story.seen { background: transparent !important; }
+    #svReplyForm { display: none !important; }
+    #storyBar { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; align-items: center; z-index: 5; }
+    #storyBar input { flex: 1; min-width: 0; padding: 12px 16px; border-radius: 24px; border: 1px solid #fff6; background: #0008; color: #fff; font-size: 16px; }
+    #storyBar button { background: none; border: none; color: #fff; font-size: 24px; }
   </style>
 </head>
 <body>
@@ -2577,7 +2582,7 @@
     const hasStory = stories.length > 0;
 
     document.getElementById("userCardDpSlot").innerHTML = `
-      <div class="story-ring-wrap ${hasStory ? "has-story" : ""}" style="padding:3px;cursor:${hasStory ? "pointer" : "default"}" id="ucDpTap">
+      <div class="story-ring-wrap ${hasStory ? ringClass(stories) : ""}" style="padding:3px;cursor:${hasStory ? "pointer" : "default"}" id="ucDpTap">
         ${renderDpHtml(prof.dp, prof.name, 84)}
       </div>
     `;
@@ -2863,12 +2868,19 @@
     viewerRaf = null;
     storyIsHeld = false;
     storyViewer.classList.remove("open", "holding");
+    setTimeout(renderChatroomHeader, 0);
     storySeenModal.classList.remove("open");
+    renderChatroomHeader();
+  }
+
+  function ringClass(list) {
+    const unseen = list.some(x => x.senderId !== state.clientId && !state.storyViews[x.id]?.[state.clientId]);
+    return unseen ? "has-story" : "has-story seen";
   }
 
   function markStoryAsSeen(story) {
     if (!story || story.senderId === state.clientId) return;
-    const entry = { name: state.nickname, ts: Date.now() };
+    const entry = { ...state.storyViews[story.id]?.[state.clientId], name: state.nickname, ts: Date.now() };
     if (!state.storyViews[story.id]) state.storyViews[story.id] = {};
     state.storyViews[story.id][state.clientId] = entry;
     if (isLiveFirebase && state.authenticated) {
@@ -2891,7 +2903,8 @@
     if (!st) return;
     storyIsHeld = true;
     const views = state.storyViews[st.id] || {};
-    const viewers = Object.entries(views).filter(([vid]) => vid !== state.clientId);
+    const viewers = Object.entries(views).filter(([vid]) => vid !== state.clientId)
+      .map(([vid, i]) => [vid, { ...i, name: i.like ? `${i.name} ❤️` : i.name }]);
     const listEl = document.getElementById("storySeenList");
     if (!viewers.length) {
       listEl.innerHTML = `<div style="padding:14px 4px;text-align:center;font-size:12.5px;color:var(--sec-muted)">No views yet.</div>`;
@@ -2902,7 +2915,7 @@
         const row = document.createElement("div");
         row.className = "seen-row";
         row.innerHTML = `
-          <div class="seen-left">${renderDpHtml(prof.dp, prof.name, 30)}<span>${escapeHtml(prof.name)}</span></div>
+          <div class="seen-left">${renderDpHtml(prof.dp, prof.name, 30)}<span>${escapeHtml(prof.name)}${info.like ? " ❤️" : ""}</span></div>
           <span class="seen-time">${timeAgo(info.ts)}</span>
         `;
         listEl.appendChild(row);
@@ -3196,7 +3209,7 @@
 
       const dpWrap = document.createElement("div");
       dpWrap.className = "avatar-pill-dp";
-      dpWrap.innerHTML = `<div class="story-ring-wrap ${hasStory ? "has-story" : ""}">${renderDpHtml(prof.dp, prof.name, 24)}</div>`;
+      dpWrap.innerHTML = `<div class="story-ring-wrap ${hasStory ? ringClass(getActiveStoriesForUser(m.id)) : ""}">${renderDpHtml(prof.dp, prof.name, 24)}</div>`;
       dpWrap.onclick = () => { if (hasStory) openStoryViewer(m.id); else openUserCard(m.id, prof.name); };
 
       const nameSpan = document.createElement("span");
@@ -3406,7 +3419,7 @@
 
   function togglePlayPause() {
     state.manualPanicSilenced = false;
-    const partnerStreaming = state.streamingBy && state.streamingBy !== state.clientId;
+    const partnerStreaming = state.streamingBy && state.streamingBy !== state.clientId && Boolean(state.roomMembers[state.streamingBy]);
     if (!state.localTracks.length && !partnerStreaming) { openPlayerView(true); localFileInput.click(); return; }
     if (state.localIndex < 0 && state.localTracks.length) state.localIndex = 0;
     const nextPlay = !state.isPlaying;
@@ -3426,8 +3439,8 @@
     updatePlayIcons(); syncPlayerLabels(); updateBookDot();
     pushMusicState({
       isPlaying: nextPlay,
-      streamingBy: (nextPlay && state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.clientId : (partnerStreaming ? state.streamingBy : ""),
-      streamingByName: (nextPlay && state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.nickname : state.streamingByName
+      streamingBy: (state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.clientId : (partnerStreaming ? state.streamingBy : ""),
+      streamingByName: (state.audioMeshJoined && state.localIndex >= 0 && !partnerStreaming) ? state.nickname : state.streamingByName
     });
   }
 
@@ -3530,6 +3543,13 @@
       currentTime: localAudio.currentTime || state.remoteTime || 0, duration: dur || 0,
       updatedAt: Date.now(), updatedBy: state.clientId, ...partial
     };
+    if (payload.streamingBy && payload.streamingBy !== state.clientId) {
+      payload.title = state.remoteTitle;
+      payload.duration = state.remoteDuration || 0;
+      // the value is already "where the song was"; add the time it kept playing
+      const wasPlaying = !payload.isPlaying;
+      payload.currentTime = (state.remoteTime || 0) + (wasPlaying ? (Date.now() - (state.remoteUpdatedAt || Date.now())) / 1000 : 0);
+    }
     if (isLiveFirebase && state.authenticated) db.ref(`rooms/${state.roomId}/pages/${state.connectedPage}/music`).update(payload);
     else applyRemoteMusicState(payload);
   }
@@ -4490,6 +4510,60 @@
     attachChat();
   };
   document.getElementById("btnPower").parentElement.appendChild(chatRefresh);
+
+  // Story like and reply
+  const storyBar = Object.assign(document.createElement("div"), { id: "storyBar" });
+  const replyBox = Object.assign(document.createElement("input"), { placeholder: "Comment…", maxLength: 300 });
+  const sendReply = Object.assign(document.createElement("button"), { type: "button", textContent: "➤" });
+  const likeBtn = Object.assign(document.createElement("button"), { type: "button" });
+  storyBar.append(replyBox, sendReply, likeBtn);
+  document.getElementById("storyViewer").appendChild(storyBar);
+  ["pointerdown", "touchstart", "click"].forEach(ev => storyBar.addEventListener(ev, e => e.stopPropagation()));
+  const currentStory = () => viewerQueue[viewerIndex];
+  const paintStoryBar = () => {
+    const st = currentStory();
+    storyBar.style.display = st && st.senderId !== state.clientId ? "flex" : "none";
+    likeBtn.textContent = st && state.storyViews[st.id]?.[state.clientId]?.like ? "❤️" : "🤍";
+  };
+  likeBtn.onclick = () => {
+    const st = currentStory();
+    const mine = ((state.storyViews[st.id] ||= {})[state.clientId] ||= { name: state.nickname, ts: Date.now() });
+    mine.like = !mine.like;
+    db.ref(`rooms/${state.roomId}/storyViews/${st.id}/${state.clientId}`).update(mine);
+    paintStoryBar();
+  };
+  sendReply.onclick = () => {
+    const text = replyBox.value.trim();
+    if (!text) return;
+    sendChatMessage(`💬 Story comment: ${text}`);
+    replyBox.value = ""; replyBox.blur(); toast("Comment sent to chat");
+  };
+  replyBox.onfocus = () => storyIsHeld = true;
+  replyBox.onblur = () => storyIsHeld = false;
+  new MutationObserver(paintStoryBar).observe(document.getElementById("svBars"), { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+
+  // Reconnect on its own
+  let wasOffline = false;
+  if (isLiveFirebase) db.ref(".info/connected").on("value", snap => {
+    if (!state.authenticated) return;
+    if (snap.val() !== true) { wasOffline = true; return; }
+    if (!wasOffline) return;
+    wasOffline = false;
+    syncPresence(); syncMyProfileToFirebase(); attachChat();
+  });
+
+  // Coming back from screen off: wake audio and connection
+  let wakeLock = null;
+  const wake = async () => {
+    if (document.visibilityState !== "visible") return;
+    if (state.authenticated) firebase.database().goOnline();
+    unlockRemoteAudios();
+    if ((state.inCall || state.chatroomOpen) && (!wakeLock || wakeLock.released)) wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
+  };
+  document.addEventListener("visibilitychange", wake);
+  document.addEventListener("click", () => setTimeout(async () => {
+    if (state.inCall || state.chatroomOpen) wake(); else { await wakeLock?.release(); wakeLock = null; }
+  }, 1500), true);
 
   // Boot App
   applyMusicVolume(state.musicVolume);
