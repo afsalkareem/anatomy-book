@@ -2504,6 +2504,9 @@
   }
 
   async function attemptOpenSecretSpace() {
+    if (!state.authenticated && isLiveFirebase && state.nickname && state.passcode.length >= 16) {
+      for (let i = 0; i < 50 && !state.authenticated; i++) await new Promise(r => setTimeout(r, 100));
+    }
     if (!state.authenticated || !state.passcode || !state.nickname) { openGateModal(); return; }
     const targetPage = getTargetRoomPage();
     if (!hasStickySession() && state.connectedPage !== targetPage) {
@@ -2531,7 +2534,6 @@
     const btn = document.getElementById("btnGoogle");
     try {
       await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
-      btn.textContent = "Signed in ✓";
       gateError.style.display = "none";
     } catch (err) {
       gateError.textContent = "Sign-in failed: " + err.code;
@@ -4606,6 +4608,13 @@
     if (!localAudio.paused) { state.isPlaying = false; pushMusicState({ isPlaying: false }); }
     leaveAudioMesh();
     localAudio.pause();
+    localAudio.removeAttribute("src");
+    localAudio.load();
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+      ["play", "pause", "previoustrack", "nexttrack"].forEach(a => { try { navigator.mediaSession.setActionHandler(a, null); } catch (e) {} });
+    }
     killBtn.style.display = "none";
   };
   document.body.appendChild(killBtn);
@@ -4640,6 +4649,13 @@
       });
     });
   }, 1000);
+
+  if (isLiveFirebase) firebase.auth().onAuthStateChanged(user => {
+    const btn = document.getElementById("btnGoogle");
+    btn.disabled = !!user;
+    btn.textContent = user ? `✓ Signed in: ${user.email}` : "Sign in with Google";
+    btn.style.opacity = user ? ".7" : "";
+  });
 
   // Boot App
   applyMusicVolume(state.musicVolume);
