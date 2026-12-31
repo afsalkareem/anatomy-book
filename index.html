@@ -1367,6 +1367,10 @@
     #storyBar { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; align-items: center; z-index: 5; }
     #storyBar input { flex: 1; min-width: 0; padding: 12px 16px; border-radius: 24px; border: 1px solid #fff6; background: #0008; color: #fff; font-size: 16px; }
     #storyBar button { background: none; border: none; color: #fff; font-size: 24px; }
+    .seen-dp { position: relative; display: inline-block; }
+    .seen-dp b { position: absolute; right: -6px; bottom: -4px; font-size: 13px; }
+    .fly-heart { position: absolute; bottom: 70px; z-index: 6; pointer-events: none; opacity: 0; animation: fly 1.3s ease-out forwards; }
+    @keyframes fly { 0% { opacity: 1; transform: translateY(0) scale(.4); } 25% { transform: translateY(-60px) scale(1.2); } 100% { opacity: 0; transform: translateY(-260px) scale(1); } }
   </style>
 </head>
 <body>
@@ -2904,7 +2908,7 @@
     storyIsHeld = true;
     const views = state.storyViews[st.id] || {};
     const viewers = Object.entries(views).filter(([vid]) => vid !== state.clientId)
-      .map(([vid, i]) => [vid, { ...i, name: i.like ? `${i.name} ❤️` : i.name }]);
+      ;
     const listEl = document.getElementById("storySeenList");
     if (!viewers.length) {
       listEl.innerHTML = `<div style="padding:14px 4px;text-align:center;font-size:12.5px;color:var(--sec-muted)">No views yet.</div>`;
@@ -2915,7 +2919,7 @@
         const row = document.createElement("div");
         row.className = "seen-row";
         row.innerHTML = `
-          <div class="seen-left">${renderDpHtml(prof.dp, prof.name, 30)}<span>${escapeHtml(prof.name)}${info.like ? " ❤️" : ""}</span></div>
+          <div class="seen-left"><span class="seen-dp">${renderDpHtml(prof.dp, prof.name, 30)}${info.like ? "<b>❤️</b>" : ""}</span><span>${escapeHtml(prof.name)}</span></div>
           <span class="seen-time">${timeAgo(info.ts)}</span>
         `;
         listEl.appendChild(row);
@@ -4535,14 +4539,36 @@
     const st = currentStory();
     const mine = ((state.storyViews[st.id] ||= {})[state.clientId] ||= { name: state.nickname, ts: Date.now() });
     mine.like = !mine.like;
+    if (mine.like) flyHearts();
     db.ref(`rooms/${state.roomId}/storyViews/${st.id}/${state.clientId}`).update(mine);
     paintStoryBar();
   };
-  sendReply.onclick = () => {
+  function flyHearts() {
+    for (let i = 0; i < 7; i++) {
+      const h = Object.assign(document.createElement("span"), { className: "fly-heart", textContent: "❤️" });
+      h.style.right = 14 + Math.random() * 60 + "px";
+      h.style.fontSize = 18 + Math.random() * 22 + "px";
+      h.style.animationDelay = i * 70 + "ms";
+      h.onanimationend = () => h.remove();
+      document.getElementById("storyViewer").appendChild(h);
+    }
+  }
+  async function storyThumb(st) {
+    if (st.type !== "photo" || !safeImg(st.img)) return null;
+    const bmp = await createImageBitmap(await (await fetch(st.img)).blob());
+    const k = Math.min(1, 220 / Math.max(bmp.width, bmp.height));
+    const c = Object.assign(document.createElement("canvas"), { width: bmp.width * k, height: bmp.height * k });
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return { type: "image", data: c.toDataURL("image/jpeg", 0.7) };
+  }
+  sendReply.onclick = async () => {
     const text = replyBox.value.trim();
     if (!text) return;
-    sendChatMessage(`💬 Story comment: ${text}`);
-    replyBox.value = ""; replyBox.blur(); toast("Comment sent to chat");
+    const st = currentStory();
+    replyBox.value = ""; replyBox.blur();
+    const about = { senderName: `${st.senderName || "Friend"}'s story`, text: st.text || st.caption || "Photo" };
+    await sendChatMessage(text, about, await storyThumb(st));
+    toast("Comment sent to chat");
   };
   replyBox.onfocus = () => storyIsHeld = true;
   replyBox.onblur = () => storyIsHeld = false;
@@ -4584,7 +4610,7 @@
   };
   document.body.appendChild(killBtn);
   setInterval(() => {
-    const busy = state.inCall || !localAudio.paused;
+    const busy = state.inCall || !localAudio.paused || (state.isPlaying && state.audioMeshJoined);
     const covered = state.chatroomOpen || LAYER_IDS.some(isOpen);
     killBtn.style.display = busy && !covered ? "flex" : "none";
   }, 400);
@@ -4595,6 +4621,25 @@
     const here = isHere();
     if (here !== wasHere) { wasHere = here; syncPresence(); }
   }, 500);
+
+  // Shown only inside the chatroom, so the textbook gives nothing away
+  const toldLikes = new Set();
+  let likesReady = 0;
+  setInterval(() => {
+    if (!state.authenticated) return;
+    likesReady++;
+    Object.entries(state.storyViews || {}).forEach(([sid, views]) => {
+      if (state.roomStories[sid]?.senderId !== state.clientId) return;
+      Object.entries(views || {}).forEach(([vid, v]) => {
+        const key = sid + vid;
+        if (!v?.like || vid === state.clientId || toldLikes.has(key)) return;
+        if (likesReady <= 4) return toldLikes.add(key);
+        if (!state.chatroomOpen) return;
+        toldLikes.add(key);
+        toast(`${v.name || "Someone"} liked your story ❤️`);
+      });
+    });
+  }, 1000);
 
   // Boot App
   applyMusicVolume(state.musicVolume);
