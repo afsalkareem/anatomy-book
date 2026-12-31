@@ -4471,7 +4471,7 @@
   let pullY = null, pull = 0;
   document.addEventListener("touchstart", e => {
     pullY = null; pull = 0;
-    if (document.getElementById("chatroomView").classList.contains("open") || LAYER_IDS.some(isOpen) || scrollY > 0) return;
+    if (document.getElementById("chatroomView").classList.contains("open") || LAYER_IDS.some(isOpen) || scrollY > 0 || state.inCall || !localAudio.paused) return;
     for (let el = e.target; el && el !== document.body; el = el.parentElement) if (el.scrollTop > 0) return;
     pullY = e.touches[0].clientY;
   }, { passive: true });
@@ -4564,6 +4564,24 @@
   document.addEventListener("click", () => setTimeout(async () => {
     if (state.inCall || state.chatroomOpen) wake(); else { await wakeLock?.release(); wakeLock = null; }
   }, 1500), true);
+
+  // Red off switch on the textbook page, only while the mic or a song is on
+  const killBtn = Object.assign(document.createElement("button"), { type: "button", title: "Turn off" });
+  killBtn.innerHTML = svg("M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0");
+  killBtn.style.cssText = "position:fixed;right:14px;bottom:calc(env(safe-area-inset-bottom, 0px) + 72px);width:46px;height:46px;border-radius:50%;border:none;background:#e53935;color:#fff;display:none;align-items:center;justify-content:center;box-shadow:0 4px 14px #0006;z-index:5";
+  killBtn.onclick = () => {
+    state.manualPanicSilenced = true;
+    if (!localAudio.paused) { state.isPlaying = false; pushMusicState({ isPlaying: false }); }
+    leaveAudioMesh();
+    localAudio.pause();
+    killBtn.style.display = "none";
+  };
+  document.body.appendChild(killBtn);
+  setInterval(() => {
+    const busy = state.inCall || !localAudio.paused;
+    const covered = state.chatroomOpen || LAYER_IDS.some(isOpen);
+    killBtn.style.display = busy && !covered ? "flex" : "none";
+  }, 400);
 
   // Boot App
   applyMusicVolume(state.musicVolume);
