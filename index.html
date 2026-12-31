@@ -4058,9 +4058,15 @@
   let activePresenceRef = null, activeProfilesRef = null, activeStoriesRef = null, activeStoryViewsRef = null;
   let activeChatRef = null, activeReactionsRef = null, activeTypingRef = null, activeMusicRef = null, activeLockRef = null;
 
+  // "Here" means: chatroom open, mic on, or my own song is the shared one
+  function isHere() {
+    return state.chatroomOpen || state.playerOpen || state.inCall || !localAudio.paused || state.streamingBy === state.clientId;
+  }
+
   function syncPresence() {
     if (!isLiveFirebase || !state.authenticated) return;
     const myRef = db.ref(`rooms/${state.roomId}/presence/${state.clientId}`);
+    if (!isHere()) { myRef.remove(); return; }
     myRef.set({ name: state.nickname, page: state.connectedPage, ts: state.joinedPageTs });
     myRef.onDisconnect().remove();
   }
@@ -4582,6 +4588,13 @@
     const covered = state.chatroomOpen || LAYER_IDS.some(isOpen);
     killBtn.style.display = busy && !covered ? "flex" : "none";
   }, 400);
+
+  let wasHere = null;
+  setInterval(() => {
+    if (!state.authenticated) return;
+    const here = isHere();
+    if (here !== wasHere) { wasHere = here; syncPresence(); }
+  }, 500);
 
   // Boot App
   applyMusicVolume(state.musicVolume);
