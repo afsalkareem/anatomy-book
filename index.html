@@ -1699,7 +1699,7 @@
           <button type="button" class="eye-btn" id="btnToggleGateEye">Show</button>
         </div>
 
-        <button type="submit" class="primary-btn" id="btnEnterPage">Enter Page 1</button>
+        <button type="submit" class="primary-btn" id="btnEnterPage">Enter</button>
       </form>
 
       <div class="modal-error" id="gateError">Invalid Institutional Access Code.</div>
@@ -2011,7 +2011,7 @@
     roomId: "",
     authenticated: false,
     readingPage: savedPage,
-    connectedPage: savedPage,
+    connectedPage: 1,
     joinedPageTs: Date.now(),
     roomMembers: {},
     roomProfiles: {},
@@ -2352,9 +2352,6 @@
     `;
     bookContent.scrollTop = 0;
 
-    if (!hasStickySession() && state.connectedPage !== state.readingPage) {
-      switchConnectedPage(state.readingPage);
-    }
     updateBookDot();
   }
 
@@ -2469,7 +2466,7 @@
     document.getElementById("btnToggleGateEye").textContent = isPw ? "Hide" : "Show";
   };
 
-  function getTargetRoomPage() { return hasStickySession() ? state.connectedPage : state.readingPage; }
+  function getTargetRoomPage() { return 1; }
 
   function openGateModal() {
     closeAllSheets();
@@ -2478,7 +2475,7 @@
     gatePasscode.type = "password";
     document.getElementById("btnToggleGateEye").textContent = "Show";
     gateError.style.display = "none";
-    document.getElementById("btnEnterPage").textContent = `Enter Page ${getTargetRoomPage()}`;
+    document.getElementById("btnEnterPage").textContent = "Enter";
     document.getElementById("gateFoot").textContent = "Locked Page · Authorized Access Only";
     gateModal.classList.add("open");
     setTimeout(() => (gateNickname.value ? gatePasscode : gateNickname).focus(), 80);
@@ -2594,7 +2591,7 @@
     `;
     document.getElementById("userCardName").textContent = prof.name;
     document.getElementById("userCardStatus").textContent =
-      userId === state.clientId ? `You · Connected Page ${state.connectedPage}` : `Active on Page ${prof.page}`;
+      userId === state.clientId ? "You" : "Partner";
 
     const bioEl = document.getElementById("userCardBio");
     if (prof.bio && prof.bio.trim()) { bioEl.textContent = prof.bio.trim(); bioEl.classList.remove("empty"); }
@@ -3195,8 +3192,8 @@
     const lockTag = state.pageLocked ? " · Locked" : "";
     document.getElementById("voiceHeaderLabel").textContent =
       voiceCount > 0
-        ? `Page ${state.connectedPage} · Voice (${voiceCount}/${MAX_PER_PAGE})${lockTag}`
-        : `Page ${state.connectedPage} · ${members.length}/${MAX_PER_PAGE} here${lockTag}`;
+        ? `Voice (${voiceCount}/${MAX_PER_PAGE})${lockTag}`
+        : `${members.length}/${MAX_PER_PAGE} here${lockTag}`;
     document.getElementById("voiceDot").classList.toggle("live", voiceCount > 0);
 
     const row = document.getElementById("avatarRow");
